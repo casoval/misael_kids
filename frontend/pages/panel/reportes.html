@@ -436,25 +436,25 @@ async function cargarCierre(rango) {
 // ── Descargas (solo admin y directora): el servidor arma el PDF o el CSV con los mismos filtros ──
 const INFORMES = [
   { clave: 'informe-economico', icono: '💵', bg: 'verde-l', chip: 'chip-verde', titulo: 'Informe económico',
-    desc: 'Dinero recibido por método, cobros emitidos, cartera y mayores deudas', periodo: true, csv: null,
-    filtros: [] },
+    desc: 'Todo el movimiento: por sucursal, sala y niño, cada mensualidad con sus pagos, lo que falta y lo que debe hoy',
+    periodo: true, csv: 'informe-economico', filtros: ['sala'] },
   { clave: 'cierre-caja', icono: '🧾', bg: 'violeta-l', chip: 'chip-violeta', titulo: 'Cierre de caja',
     desc: 'Cuánto dejar en efectivo, transferencia y QR, día por día, con cada movimiento y firmas', periodo: true,
     csv: 'cierre-caja', filtros: ['método y persona del cierre de arriba'] },
   { clave: 'asistencia', icono: '📋', bg: 'turquesa-l', chip: 'chip-turquesa', titulo: 'Asistencia',
-    desc: 'Resumen por sala y por niño; opcionalmente el detalle de ausentes o presentes', periodo: true,
+    desc: 'Por sucursal, sala, día y niño; faltas seguidas, motivos de ausencia, horas de entrada y salida, retiros no autorizados', periodo: true,
     csv: 'asistencia', filtros: ['sala', 'detalle'] },
   { clave: 'cobros', icono: '💰', bg: 'amarillo-l', chip: 'chip-amarillo', titulo: 'Cobros',
-    desc: 'Cobros emitidos con lo pagado y el saldo de cada uno', periodo: true,
+    desc: 'Cada cobro con sus pagos, atraso y saldo; resumen por sucursal, sala, tipo, estado, antigüedad y forma de pago', periodo: true,
     csv: 'cobros', filtros: ['sala', 'estado', 'tipo'] },
   { clave: 'deudas', icono: '⏳', bg: 'coral-l', chip: 'chip-coral', titulo: 'Deudas',
-    desc: 'Niños que no están al día, de quien más debe a quien menos, con su tutor', periodo: false,
+    desc: 'Quién debe, qué cobros tiene pendientes, desde cuándo y cómo contactar a la familia; por sucursal y sala', periodo: false,
     csv: 'deudas', filtros: ['sala'] },
   { clave: 'ninos', icono: '👶', bg: 'coral-l', chip: 'chip-coral', titulo: 'Niños inscritos',
-    desc: 'Inscripciones activas con sala, turno, alergias y tutores', periodo: false,
+    desc: 'Ocupación por sala, edades, salud, tutores con teléfonos y estado de pago de cada niño', periodo: false,
     csv: 'ninos', filtros: ['sala'] },
   { clave: 'inventario', icono: '📦', bg: 'violeta-l', chip: 'chip-violeta', titulo: 'Inventario',
-    desc: 'Stock actual de cada ítem y cuáles hay que reponer', periodo: false,
+    desc: 'Stock actual, lista de reposición y movimientos (entradas, salidas, ajustes) del período', periodo: true,
     csv: 'inventario', filtros: [] },
 ];
 
@@ -462,7 +462,7 @@ function paramsInforme(clave, rango) {
   const usaPeriodo = INFORMES.find(i => i.clave === clave).periodo;
   const q = usaPeriodo ? paramsBase(rango) : new URLSearchParams(Sucursal.getId() ? { sucursal: Sucursal.getId() } : {});
   const poner = (k, v) => { if (v) q.set(k, v); };
-  if (['asistencia', 'cobros', 'deudas', 'ninos'].includes(clave)) poner('sala', $('f-sala').value);
+  if (['asistencia', 'cobros', 'deudas', 'ninos', 'informe-economico'].includes(clave)) poner('sala', $('f-sala').value);
   if (clave === 'asistencia') poner('estado', $('f-estado-asist').value);
   if (clave === 'cobros') { poner('estado', $('f-estado-cobro').value); poner('tipo', $('f-tipo-cobro').value); }
   if (clave === 'cierre-caja') { poner('metodo', $('cierre-metodo').value); poner('usuario', $('cierre-usuario').value); }

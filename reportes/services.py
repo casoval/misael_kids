@@ -317,6 +317,167 @@ def cierre_caja(desde, hasta, sucursal=None, usuario=None, metodo=None, con_deta
     return resultado
 
 
+# ══════════════════════════════════════════════════════════════════
+#  DETALLE ECONÓMICO: sucursal > sala > niño > cada cobro con sus pagos
+# ══════════════════════════════════════════════════════════════════
+def _totales_vacios():
+    return {'cobros': 0, 'emitido': CERO, 'condonado': CERO, 'ingresos': CERO, 'devoluciones': CERO,
+            'neto': CERO, 'saldo': CERO, 'deuda_hoy': CERO, 'ninos': 0}
+
+
+def _acumular(destino, origen):
+    for k in ('cobros', 'emitido', 'condonado', 'ingresos', 'devoluciones', 'neto', 'saldo', 'deuda_hoy', 'ninos'):
+        destino[k] += origen[k]
+
+
+def _concepto_cobro(c):
+    """'Mensualidad · Julio 2026 (20/07 a 20/08)', 'Cobro por día · 15/07/2026'…"""
+    base = f'{c.get_tipo_display()} · {etiqueta_periodo(c)}'
+    if c.tipo == Cobro.TIPO_MENSUALIDAD and c.periodo_inicio and c.periodo_fin:
+        base += f' ({c.periodo_inicio:%d/%m} a {c.periodo_fin:%d/%m})'
+    return base
+
+
+def detalle_economico(desde, hasta, sucursal=None, sala=None):
+    """
+    Todo el movimiento económico del período, agrupado por sucursal > sala > niño.
+
+    Entran los cobros EMITIDOS en el período y también los que, aunque se emitieron
+    antes (p. ej. una mensualidad de otro mes), recibieron un pago o una devolución
+    en el período: así se ve quién pagó de qué mensualidad. Además entran los niños
+    con deuda hoy aunque no hayan tenido movimiento.
+
+    Por niño:
+      - `emitido` / `condonado`: de los cobros emitidos en el período (sin anulados).
+      - `ingresos` / `devoluciones` / `neto`: dinero que entró a caja en el período
+        (mismas reglas que el cierre de caja: sin aplicaciones de abono ni traspasos).
+      - `saldo`: lo que aún falta de los cobros listados.
+      - `deuda_hoy`: lo que debe hoy según la regla "al día" (listar_deudas).
+    """
+    def en(fecha):
+        return desde <= fecha <= hasta
+
+    cobros = (Cobro.objects.exclude(estado=Cobro.ESTADO_ANULADO)
+              .filter(Q(fecha_emision__gte=desde, fecha_emision__lte=hasta)
+                      | Q(pagos__fecha_pago__gte=desde, pagos__fecha_pago__lte=hasta)
+                      | Q(devoluciones__fecha__gte=desde, devoluciones__fecha__lte=hasta))
+              .distinct()
+              .select_related('inscripcion__nino', 'inscripcion__sala', 'inscripcion__sucursal', 'inscripcion__turno')
+              .prefetch_related('pagos__registrado_por', 'devoluciones'))
+    abonos = (AbonoDiario.objects.filter(fecha_pago__gte=desde, fecha_pago__lte=hasta, es_traspaso=False)
+              .select_related('inscripcion__nino', 'inscripcion__sala', 'inscripcion__sucursal',
+                              'inscripcion__turno', 'registrado_por'))
+    devs_cuenta = (Devolucion.objects.filter(cobro__isnull=True, a_cuenta=False, fecha__gte=desde, fecha__lte=hasta)
+                   .select_related('inscripcion__nino', 'inscripcion__sala', 'inscripcion__sucursal',
+                                   'inscripcion__turno', 'registrado_por'))
+    if sucursal:
+        cobros = cobros.filter(inscripcion__sucursal=sucursal)
+        abonos = abonos.filter(inscripcion__sucursal=sucursal)
+        devs_cuenta = devs_cuenta.filter(inscripcion__sucursal=sucursal)
+    if sala:
+        cobros = cobros.filter(inscripcion__sala=sala)
+        abonos = abonos.filter(inscripcion__sala=sala)
+        devs_cuenta = devs_cuenta.filter(inscripcion__sala=sala)
+
+    deudas = {f['inscripcion']: f for f in listar_deudas(sucursal, sala)['filas']}
+    ninos = {}      # id de inscripción → nodo del niño
+
+    def nodo(insc):
+        k = str(insc.id)
+        if k not in ninos:
+            ninos[k] = {'inscripcion': k, 'nino_id': insc.nino_id, 'nino': insc.nino.nombre_completo, 'modalidad': insc.get_modalidad_pago_display(),
+                        'turno': insc.turno.nombre, 'activa': insc.activa,
+                        'sucursal_id': str(insc.sucursal_id), 'sucursal': insc.sucursal.nombre,
+                        'sala_id': str(insc.sala_id), 'sala': insc.sala.nombre,
+                        'cobros': [], 'abonos': [], 'devoluciones_cuenta': [], 'totales': _totales_vacios()}
+        return ninos[k]
+
+    for c in cobros:
+        n = nodo(c.inscripcion)
+        pagos = sorted(c.pagos.all(), key=lambda p: (p.fecha_pago, p.created_at))
+        devs = list(c.devoluciones.all())
+        pagado = sum((p.monto for p in pagos), CERO) - sum((d.monto for d in devs), CERO)
+        saldo = max(c.monto_final - pagado - c.monto_condonado, CERO)
+        ingresos = sum((p.monto for p in pagos if p.abono_origen_id is None and en(p.fecha_pago)), CERO)
+        devuelto = sum((d.monto for d in devs if not d.a_cuenta and en(d.fecha)), CERO)
+        emitido_aqui = en(c.fecha_emision)
+        n['cobros'].append({
+            'id': str(c.id), 'tipo': c.get_tipo_display(), 'concepto': _concepto_cobro(c),
+            'emision': c.fecha_emision, 'vencimiento': c.fecha_vencimiento, 'estado': c.get_estado_display(),
+            'emitido_en_periodo': emitido_aqui, 'monto': c.monto_final, 'condonado': c.monto_condonado,
+            'pagado': pagado, 'saldo': saldo, 'ingresos_periodo': ingresos, 'devuelto_periodo': devuelto,
+            'pagos': [{'fecha': p.fecha_pago, 'recibo': p.numero_recibo, 'metodo': p.metodo_pago, 'monto': p.monto,
+                       'usuario': p.registrado_por.nombre_completo if p.registrado_por else 'Sin registrar',
+                       'con_abono': p.abono_origen_id is not None, 'en_periodo': en(p.fecha_pago)} for p in pagos],
+            'devoluciones': [{'fecha': d.fecha, 'recibo': d.numero_recibo, 'metodo': d.metodo_pago, 'monto': d.monto,
+                              'motivo': d.motivo, 'a_cuenta': d.a_cuenta} for d in devs],
+        })
+        t = n['totales']
+        t['cobros'] += 1
+        t['saldo'] += saldo
+        t['ingresos'] += ingresos
+        t['devoluciones'] += devuelto
+        if emitido_aqui:
+            t['emitido'] += c.monto_final
+            t['condonado'] += c.monto_condonado
+
+    for a in abonos:
+        n = nodo(a.inscripcion)
+        n['abonos'].append({'fecha': a.fecha_pago, 'recibo': a.numero_recibo, 'metodo': a.metodo_pago, 'monto': a.monto,
+                            'disponible': a.monto_disponible,
+                            'usuario': a.registrado_por.nombre_completo if a.registrado_por else 'Sin registrar'})
+        n['totales']['ingresos'] += a.monto
+    for d in devs_cuenta:
+        n = nodo(d.inscripcion)
+        n['devoluciones_cuenta'].append({'fecha': d.fecha, 'recibo': d.numero_recibo, 'metodo': d.metodo_pago,
+                                         'monto': d.monto, 'motivo': d.motivo})
+        n['totales']['devoluciones'] += d.monto
+
+    # Niños con deuda hoy aunque no hayan tenido movimiento en el período
+    faltan = [k for k in deudas if k not in ninos]
+    if faltan:
+        for i in Inscripcion.objects.filter(id__in=faltan).select_related('nino', 'sala', 'sucursal', 'turno'):
+            nodo(i)
+    # Tutor principal de cada niño (en un solo query)
+    from ninos.models import NinoTutor
+    tutores = {}
+    for nt in (NinoTutor.objects.filter(nino_id__in={n['nino_id'] for n in ninos.values()})
+               .select_related('tutor').order_by('es_principal')):
+        tutores[nt.nino_id] = nt.tutor        # el principal queda al final y gana
+    for k, n in ninos.items():
+        n['deuda_hoy'] = deudas[k]['debe'] if k in deudas else CERO
+        n['deuda_detalle'] = deudas[k]['detalle'] if k in deudas else ''
+        t_ = tutores.get(n['nino_id'])
+        n['tutor'] = f'{t_.nombres} {t_.apellidos}' if t_ else ''
+        n['telefono'] = t_.telefono if t_ else ''
+        t = n['totales']
+        t['deuda_hoy'] = n['deuda_hoy']
+        t['neto'] = t['ingresos'] - t['devoluciones']
+        t['ninos'] = 1
+        n['cobros'].sort(key=lambda c: (c['emision'], c['vencimiento']))
+
+    # Agrupar: sucursal > sala > niño (ordenados por nombre)
+    sucursales = {}
+    for n in ninos.values():
+        s = sucursales.setdefault(n['sucursal_id'], {'id': n['sucursal_id'], 'nombre': n['sucursal'],
+                                                     'totales': _totales_vacios(), 'salas': {}})
+        sa = s['salas'].setdefault(n['sala_id'], {'id': n['sala_id'], 'nombre': n['sala'],
+                                                  'totales': _totales_vacios(), 'ninos': []})
+        sa['ninos'].append(n)
+        _acumular(sa['totales'], n['totales'])
+        _acumular(s['totales'], n['totales'])
+    total = _totales_vacios()
+    salida = []
+    for s in sorted(sucursales.values(), key=lambda x: x['nombre']):
+        s['salas'] = sorted(s['salas'].values(), key=lambda x: x['nombre'])
+        for sa in s['salas']:
+            sa['ninos'].sort(key=lambda x: x['nino'])
+        _acumular(total, s['totales'])
+        salida.append(s)
+    return {'desde': desde.isoformat(), 'hasta': hasta.isoformat(), 'sucursales': salida, 'totales': total}
+
+
+
 def resumen_general(desde, hasta, sucursal=None):
     return {
         'desde': desde.isoformat(), 'hasta': hasta.isoformat(),
@@ -389,7 +550,8 @@ class Filtros:
 
 def consulta_asistencia(f):
     qs = Asistencia.objects.filter(fecha__gte=f.desde, fecha__lte=f.hasta).select_related(
-        'inscripcion__nino', 'inscripcion__sala', 'inscripcion__turno', 'inscripcion__sucursal')
+        'inscripcion__nino', 'inscripcion__sala', 'inscripcion__turno', 'inscripcion__sucursal',
+        'registrado_por')
     if f.sucursal:
         qs = qs.filter(inscripcion__sucursal=f.sucursal)
     if f.sala:
@@ -441,7 +603,8 @@ def consulta_inventario(f):
 def export_asistencia(f):
     qs = consulta_asistencia(f)
     cabecera = ['Fecha', 'Niño', 'Sucursal', 'Sala', 'Turno', 'Estado', 'Hora entrada', 'Hora salida',
-                'Entregó', 'Retiró', 'Retiro autorizado', 'Motivo de ausencia', 'Observación de entrada']
+                'Entregó', 'Retiró', 'Retiro autorizado', 'Motivo de ausencia', 'Observación de entrada',
+                'Observación de salida', 'Registró']
 
     def filas():
         for a in qs.iterator(chunk_size=500):
@@ -450,14 +613,16 @@ def export_asistencia(f):
                    a.get_estado_display(), _hora(a.hora_entrada), _hora(a.hora_salida),
                    a.entregado_por, a.retirado_por,
                    a.retiro_autorizado if a.retirado_por else None,
-                   a.motivo_ausencia, a.obs_entrada]
+                   a.motivo_ausencia, a.obs_entrada, a.obs_salida,
+                   a.registrado_por.nombre_completo if a.registrado_por else '']
     return f'asistencia_{f.sufijo}.csv', cabecera, filas()
 
 
 def export_cobros(f):
     qs = consulta_cobros(f)
     cabecera = ['Niño', 'Sucursal', 'Sala', 'Tipo', 'Período', 'Emisión', 'Vencimiento', 'Monto base',
-                'Monto final', 'Pagado (neto)', 'Condonado', 'Saldo', 'Estado', 'Último método de pago', 'Fecha de último pago']
+                'Monto final', 'Pagado (neto)', 'Condonado', 'Saldo', 'Estado', 'Último método de pago', 'Fecha de último pago',
+                'Concepto', 'Días de atraso', 'Pagos (fecha · método · recibo · monto)']
 
     def filas():
         for c in qs:
@@ -465,14 +630,21 @@ def export_cobros(f):
             pagado, saldo = pagado_y_saldo(c)
             yield [i.nino.nombre_completo, i.sucursal.nombre, i.sala.nombre, c.get_tipo_display(), c.periodo,
                    c.fecha_emision, c.fecha_vencimiento, c.monto_base, c.monto_final, pagado, c.monto_condonado,
-                   saldo, c.get_estado_display(), c.get_metodo_pago_display() if c.metodo_pago else '', c.fecha_pago]
+                   saldo, c.get_estado_display(), c.get_metodo_pago_display() if c.metodo_pago else '', c.fecha_pago,
+                   _concepto_cobro(c), _dias_atraso(c) if saldo > 0 else 0,
+                   ' | '.join(f'{p.fecha_pago:%d/%m/%Y} {dict(METODOS).get(p.metodo_pago, p.metodo_pago)}'
+                              f"{' rec. ' + str(p.numero_recibo) if p.numero_recibo else ''} {p.monto}"
+                              for p in sorted(c.pagos.all(), key=lambda p: (p.fecha_pago, p.created_at)))]
     return f'cobros_{f.sufijo}.csv', cabecera, filas()
 
 
 def export_ninos(f):
     qs = consulta_ninos(f)
+    debe = {x['inscripcion']: x['debe'] for x in listar_deudas(f.sucursal, f.sala)['filas']}
     cabecera = ['Nombres', 'Apellidos', 'Fecha de nacimiento', 'Edad (meses)', 'Edad (años)', 'Género', 'Sucursal', 'Sala',
-                'Turno', 'Modalidad de pago', 'Alergias', 'Plan Misael', 'Tutores (nombre · parentesco · teléfono)']
+                'Turno', 'Modalidad de pago', 'Alergias', 'Plan Misael',
+                'Condiciones médicas', 'Medicación habitual', 'Inscrito desde', 'Debe hoy',
+                'Tutores (nombre · parentesco · teléfono)']
 
     def filas():
         for i in qs:
@@ -482,30 +654,40 @@ def export_ninos(f):
                 for t in sorted(n.tutores.all(), key=lambda x: not x.es_principal))
             yield [n.nombres, n.apellidos, n.fecha_nacimiento, n.edad_en_meses, _edad_anios(n.edad_en_meses), n.get_genero_display(),
                    i.sucursal.nombre, i.sala.nombre, i.turno.nombre, i.get_modalidad_pago_display(),
-                   n.alergias, n.tiene_plan_misael, tutores]
+                   n.alergias, n.tiene_plan_misael, n.condiciones_medicas, n.medicacion_habitual,
+                   i.fecha_inicio, debe.get(str(i.id), CERO), tutores]
     return f'ninos_{date.today():%Y-%m-%d}.csv', cabecera, filas()
 
 
 def export_inventario(f):
     qs = consulta_inventario(f)
-    cabecera = ['Sucursal', 'Ítem', 'Categoría', 'Unidad', 'Stock actual', 'Stock mínimo', 'Stock bajo']
+    cabecera = ['Sucursal', 'Ítem', 'Categoría', 'Unidad', 'Stock actual', 'Stock mínimo', 'Stock bajo',
+                'Entradas del período', 'Salidas del período', 'Ajustes del período']
+    mov = detalle_inventario(f)['por_item']
 
     def filas():
         for it in qs:
+            m = mov.get(it.id, {})
             yield [it.sucursal.nombre, it.nombre, it.get_categoria_display(), it.unidad,
-                   it.stock_actual, it.stock_minimo, it.alerta_stock_bajo]
+                   it.stock_actual, it.stock_minimo, it.alerta_stock_bajo,
+                   m.get('entradas', 0), m.get('salidas', 0), m.get('ajuste', 0)]
     return f'inventario_{date.today():%Y-%m-%d}.csv', cabecera, filas()
 
 
 def export_deudas(f):
-    d = listar_deudas(f.sucursal, f.sala)
+    d = detalle_deudas(f.sucursal, f.sala)
     cabecera = ['Niño', 'Sucursal', 'Sala', 'Turno', 'Modalidad', 'Debe (total)', 'De la inscripción actual',
-                'De una inscripción anterior', 'Tutor', 'Teléfono', 'Detalle']
+                'De una inscripción anterior', 'Tutor', 'Teléfono', 'Detalle',
+                'Días de atraso', 'Cobros pendientes', 'Sin cobro emitido', 'Contactos (nombre · parentesco · teléfono)']
 
     def filas():
         for x in d['filas']:
             yield [x['nino'], x['sucursal'], x['sala'], x['turno'], x['modalidad'], x['debe'], x['propia'],
-                   x['anterior'], x['tutor'], x['telefono'], x['detalle']]
+                   x['anterior'], x['tutor'], x['telefono'], x['detalle'], x['atraso'],
+                   ' | '.join(f"{p['concepto']} vence {p['vencimiento']:%d/%m/%Y} saldo {p['saldo']}" for p in x['pendientes']),
+                   x['sin_cobro_emitido'],
+                   ' | '.join(f"{c['nombre']} · {c['parentesco']} · {c['telefono']}" + (f" / {c['alterno']}" if c['alterno'] else '')
+                              for c in x['contactos'])]
     return f'deudas_{date.today():%Y-%m-%d}.csv', cabecera, filas()
 
 
@@ -523,6 +705,319 @@ def export_cierre_caja(f):
     return f'cierre_caja_{f.sufijo}.csv', cabecera, filas()
 
 
+def export_informe_economico(f):
+    """Una fila por cada pago (o por cobro sin pagos, abono o devolución): se filtra y suma fácil en Excel."""
+    det = detalle_economico(f.desde, f.hasta, f.sucursal, f.sala)
+    nombres = dict(METODOS)
+    cabecera = ['Sucursal', 'Sala', 'Niño', 'Modalidad', 'Tutor', 'Teléfono', 'Concepto', 'Emisión', 'Vencimiento',
+                'Estado del cobro', 'Monto del cobro', 'Condonado', 'Pagado (neto)', 'Saldo del cobro',
+                'Movimiento', 'Fecha del movimiento', 'Recibo', 'Método', 'Monto del movimiento', 'Registró',
+                'Debe hoy (niño)']
+
+    def filas():
+        for s in det['sucursales']:
+            for sa in s['salas']:
+                for n in sa['ninos']:
+                    base = [s['nombre'], sa['nombre'], n['nino'], n['modalidad'], n['tutor'], n['telefono']]
+                    cola = [n['deuda_hoy']]
+                    for c in n['cobros']:
+                        cobro = [c['concepto'], c['emision'], c['vencimiento'], c['estado'], c['monto'],
+                                 c['condonado'], c['pagado'], c['saldo']]
+                        movs = [('Pago con abono' if p['con_abono'] else 'Pago', p) for p in c['pagos']] + \
+                               [('Devolución', d) for d in c['devoluciones']]
+                        if not movs:
+                            yield base + cobro + ['Sin pagos', '', '', '', '', ''] + cola
+                        for i, (tipo, m) in enumerate(movs):
+                            yield base + (cobro if i == 0 else [c['concepto'], c['emision'], c['vencimiento'], c['estado'],
+                                                                '', '', '', '']) + [
+                                tipo, m['fecha'], m['recibo'] or '', nombres.get(m['metodo'], m['metodo']), m['monto'],
+                                m.get('usuario', '')] + cola
+                    for a in n['abonos']:
+                        yield base + ['Abono a cuenta (por día)', '', '', '', '', '', '', '', 'Abono', a['fecha'],
+                                      a['recibo'] or '', nombres.get(a['metodo'], a['metodo']), a['monto'], a['usuario']] + cola
+                    for d in n['devoluciones_cuenta']:
+                        yield base + ['Devolución de saldo a favor', '', '', '', '', '', '', '', 'Devolución', d['fecha'],
+                                      d['recibo'] or '', nombres.get(d['metodo'], d['metodo']), d['monto'], ''] + cola
+                    if not (n['cobros'] or n['abonos'] or n['devoluciones_cuenta']):
+                        yield base + ['Sin movimiento en el período', '', '', '', '', '', '', '', '', '', '', '', '', ''] + cola
+    return f'informe_economico_{f.sufijo}.csv', cabecera, filas()
+
+
+# ══════════════════════════════════════════════════════════════════
+#  DETALLES PARA LOS DEMÁS REPORTES (asistencia, cobros, deudas, niños, inventario)
+# ══════════════════════════════════════════════════════════════════
+def _min_a_hhmm(minutos):
+    return f'{int(minutos) // 60:02d}:{int(minutos) % 60:02d}' if minutos is not None else ''
+
+
+def _promedio_hora(horas):
+    horas = [h.hour * 60 + h.minute for h in horas if h]
+    return sum(horas) / len(horas) if horas else None
+
+
+def _suc_sala_clave(i):
+    return (i.sucursal.nombre, i.sala.nombre)
+
+
+def detalle_asistencia(f):
+    """Asistencia del período por sucursal/sala, día, niño, motivos de ausencia y retiros no autorizados."""
+    registros = list(consulta_asistencia(Filtros(**{**f.__dict__, 'estado': None})))
+    P, J, A = Asistencia.ESTADO_PRESENTE, Asistencia.ESTADO_AUSENTE_JUSTIFICADO, Asistencia.ESTADO_AUSENTE
+
+    def nuevo():
+        return {'presentes': 0, 'justificados': 0, 'ausentes': 0, 'total': 0, 'entradas': [], 'salidas': []}
+
+    def sumar(d, a):
+        d['total'] += 1
+        d['presentes' if a.estado == P else 'justificados' if a.estado == J else 'ausentes'] += 1
+        if a.estado == P:
+            d['entradas'].append(a.hora_entrada)
+            d['salidas'].append(a.hora_salida)
+
+    def cerrar(d):
+        d['porcentaje'] = _pct(d['presentes'], d['total'])
+        d['hora_entrada'] = _min_a_hhmm(_promedio_hora(d.pop('entradas')))
+        d['hora_salida'] = _min_a_hhmm(_promedio_hora(d.pop('salidas')))
+        return d
+
+    por_dia, por_sala, por_nino, motivos, no_autorizados = {}, {}, {}, {}, []
+    for a in registros:                      # ya vienen ordenados por fecha
+        i = a.inscripcion
+        sumar(por_dia.setdefault(a.fecha, nuevo()), a)
+        sumar(por_sala.setdefault(_suc_sala_clave(i), nuevo()), a)
+        n = por_nino.setdefault(i.id, {**nuevo(), 'nino': i.nino.nombre_completo, 'sucursal': i.sucursal.nombre,
+                                       'sala': i.sala.nombre, 'turno': i.turno.nombre, 'racha': 0, 'racha_max': 0,
+                                       'ultima_falta': None})
+        sumar(n, a)
+        if a.estado == A:
+            n['racha'] += 1
+            n['racha_max'] = max(n['racha_max'], n['racha'])
+            n['ultima_falta'] = a.fecha
+        else:
+            n['racha'] = 0
+        if a.estado in (A, J):
+            m = (a.motivo_ausencia or '').strip()
+            k = (m.lower() if m else 'sin motivo registrado', 'justificado' if a.estado == J else 'sin justificar')
+            motivos.setdefault(k, {'motivo': m or 'Sin motivo registrado', 'tipo': k[1], 'veces': 0})['veces'] += 1
+        if a.estado == P and a.retirado_por and not a.retiro_autorizado:
+            no_autorizados.append({'fecha': a.fecha, 'nino': i.nino.nombre_completo, 'sala': i.sala.nombre,
+                                   'retiro': a.retirado_por, 'hora': _hora(a.hora_salida), 'obs': a.obs_salida})
+    ninos = sorted((cerrar(n) for n in por_nino.values()), key=lambda x: (x['sucursal'], x['sala'], x['nino']))
+    salas = []
+    sucursales = {}
+    for (suc, sala), d in sorted(por_sala.items()):
+        cerrar(d)
+        salas.append({'sucursal': suc, 'sala': sala, **d})
+        s = sucursales.setdefault(suc, {'sucursal': suc, **nuevo()})
+        for k in ('presentes', 'justificados', 'ausentes', 'total'):
+            s[k] += d[k]
+    for s in sucursales.values():
+        s['porcentaje'] = _pct(s['presentes'], s['total'])
+        s.pop('entradas'), s.pop('salidas')
+    dias = [{'fecha': dia, **cerrar(d)} for dia, d in sorted(por_dia.items())]
+    sin_justificar = [n for n in ninos if n['ausentes'] >= 3 or n['racha_max'] >= 3]
+    return {
+        'dias': dias, 'salas': salas, 'sucursales': sorted(sucursales.values(), key=lambda x: x['sucursal']),
+        'ninos': ninos, 'alertas': sorted(sin_justificar, key=lambda x: (-x['racha_max'], -x['ausentes'])),
+        'motivos': sorted(motivos.values(), key=lambda x: -x['veces']),
+        'retiros_no_autorizados': no_autorizados, 'total_registros': len(registros),
+    }
+
+
+def _dias_atraso(c, hoy=None):
+    hoy = hoy or date.today()
+    return max((hoy - c.fecha_vencimiento).days, 0) if c.fecha_vencimiento else 0
+
+
+_TRAMOS = [('Al día (no vencido)', None, 0), ('1 a 30 días', 1, 30), ('31 a 60 días', 31, 60),
+           ('61 a 90 días', 61, 90), ('Más de 90 días', 91, None)]
+
+
+def _tramo(dias, vencido):
+    if not vencido:
+        return _TRAMOS[0][0]
+    for nombre, lo, hi in _TRAMOS[1:]:
+        if dias >= lo and (hi is None or dias <= hi):
+            return nombre
+    return _TRAMOS[-1][0]
+
+
+def detalle_cobros(f):
+    """Cobros emitidos en el período con sus pagos, atraso, y resúmenes por sucursal, sala, tipo, estado y antigüedad."""
+    hoy = date.today()
+    filas, tot = [], {'emitido': CERO, 'condonado': CERO, 'pagado': CERO, 'saldo': CERO}
+    acum = {k: {} for k in ('sucursal', 'sala', 'tipo', 'estado', 'tramo', 'metodo')}
+
+    def sumar(grupo, clave, **valores):
+        x = acum[grupo].setdefault(clave, {'cobros': 0, 'emitido': CERO, 'condonado': CERO, 'pagado': CERO, 'saldo': CERO})
+        x['cobros'] += 1
+        for k, v in valores.items():
+            x[k] += v
+
+    nombres = dict(METODOS)
+    for c in consulta_cobros(f):
+        i = c.inscripcion
+        pagado, saldo = pagado_y_saldo(c)
+        anulado = c.estado == Cobro.ESTADO_ANULADO
+        atraso = _dias_atraso(c, hoy) if saldo > 0 else 0
+        pagos = sorted(c.pagos.all(), key=lambda p: (p.fecha_pago, p.created_at))
+        filas.append({
+            'cobro': c, 'nino': i.nino.nombre_completo, 'sucursal': i.sucursal.nombre, 'sala': i.sala.nombre,
+            'concepto': _concepto_cobro(c), 'pagado': pagado, 'saldo': saldo, 'atraso': atraso, 'anulado': anulado,
+            'pagos': [{'fecha': p.fecha_pago, 'recibo': p.numero_recibo, 'metodo': nombres.get(p.metodo_pago, p.metodo_pago),
+                       'monto': p.monto, 'con_abono': p.abono_origen_id is not None} for p in pagos],
+        })
+        if anulado:
+            sumar('estado', c.get_estado_display())
+            continue
+        v = {'emitido': c.monto_final, 'condonado': c.monto_condonado, 'pagado': pagado, 'saldo': saldo}
+        for k, x in v.items():
+            tot[k] += x
+        sumar('sucursal', i.sucursal.nombre, **v)
+        sumar('sala', (i.sucursal.nombre, i.sala.nombre), **v)
+        sumar('tipo', c.get_tipo_display(), **v)
+        sumar('estado', c.get_estado_display(), **v)
+        if saldo > 0:
+            sumar('tramo', _tramo(atraso, atraso > 0), saldo=saldo)
+        for p in pagos:
+            if p.abono_origen_id is None:
+                sumar('metodo', nombres.get(p.metodo_pago, p.metodo_pago), pagado=p.monto)
+            else:
+                sumar('metodo', 'Con saldo a favor (abono)', pagado=p.monto)
+    orden_tramo = [t[0] for t in _TRAMOS]
+    return {
+        'filas': filas, 'totales': tot,
+        'por_sucursal': sorted(([k, v] for k, v in acum['sucursal'].items())),
+        'por_sala': sorted(([k, v] for k, v in acum['sala'].items())),
+        'por_tipo': sorted(([k, v] for k, v in acum['tipo'].items())),
+        'por_estado': sorted(([k, v] for k, v in acum['estado'].items())),
+        'por_tramo': sorted(([k, v] for k, v in acum['tramo'].items()), key=lambda x: orden_tramo.index(x[0])),
+        'por_metodo': sorted(([k, v] for k, v in acum['metodo'].items())),
+    }
+
+
+def detalle_deudas(sucursal=None, sala=None):
+    """Deudas con los cobros pendientes de cada niño, días de atraso, tramos y subtotales por sucursal y sala."""
+    base = listar_deudas(sucursal, sala)
+    ids = [f['inscripcion'] for f in base['filas']]
+    pendientes = {}
+    qs = (Cobro.objects.filter(inscripcion_id__in=ids).exclude(estado__in=[Cobro.ESTADO_ANULADO])
+          .prefetch_related('pagos', 'devoluciones').select_related('inscripcion').order_by('fecha_vencimiento'))
+    for c in qs:
+        pagado, saldo = pagado_y_saldo(c)
+        if saldo > 0:
+            pendientes.setdefault(str(c.inscripcion_id), []).append(
+                {'concepto': _concepto_cobro(c), 'vencimiento': c.fecha_vencimiento, 'saldo': saldo,
+                 'pagado': pagado, 'atraso': _dias_atraso(c)})
+    telefonos = {}
+    from ninos.models import NinoTutor
+    nino_de = {str(i.id): i.nino_id for i in Inscripcion.objects.filter(id__in=ids).only('id', 'nino_id')}
+    for nt in NinoTutor.objects.filter(nino_id__in=set(nino_de.values())).select_related('tutor'):
+        t = nt.tutor
+        telefonos.setdefault(nt.nino_id, []).append((not nt.es_principal, f'{t.nombres} {t.apellidos}', t.telefono,
+                                                     t.telefono_alt, t.get_parentesco_display()))
+    por_suc, por_sala, tramos = {}, {}, {}
+    for x in base['filas']:
+        pend = pendientes.get(x['inscripcion'], [])
+        x['pendientes'] = pend
+        x['atraso'] = max((p['atraso'] for p in pend), default=0)
+        x['sin_cobro_emitido'] = max(x['debe'] - sum((p['saldo'] for p in pend), CERO), CERO)
+        x['contactos'] = [{'nombre': n, 'telefono': tel, 'alterno': alt, 'parentesco': par}
+                          for _, n, tel, alt, par in sorted(telefonos.get(nino_de.get(x['inscripcion']), []))]
+        for d, clave in ((por_suc, x['sucursal']), (por_sala, (x['sucursal'], x['sala']))):
+            g = d.setdefault(clave, {'ninos': 0, 'debe': CERO})
+            g['ninos'] += 1
+            g['debe'] += x['debe']
+        t = tramos.setdefault(_tramo(x['atraso'], x['atraso'] > 0), {'ninos': 0, 'debe': CERO})
+        t['ninos'] += 1
+        t['debe'] += x['debe']
+    orden = [t[0] for t in _TRAMOS]
+    base['por_sucursal'] = sorted(por_suc.items())
+    base['por_sala'] = sorted(por_sala.items())
+    base['por_tramo'] = sorted(tramos.items(), key=lambda kv: orden.index(kv[0]))
+    return base
+
+
+def detalle_ninos(f):
+    """Niños inscritos con edad, fechas, salud, tutores, estado de pago y resúmenes (ocupación, turno, modalidad, edad)."""
+    insc = list(consulta_ninos(f))
+    deudas = {x['inscripcion']: x['debe'] for x in listar_deudas(f.sucursal, f.sala)['filas']}
+    ocupacion = [o for o in resumen_ocupacion(f.sucursal)['por_sala']
+                 if not f.sala or o['sala'] == str(f.sala)]
+    filas = []
+    for i in insc:
+        n = i.nino
+        tutores = sorted(n.tutores.all(), key=lambda x: not x.es_principal)
+        filas.append({
+            'inscripcion': i, 'nino': n, 'edad': _edad_anios(n.edad_en_meses), 'meses': n.edad_en_meses,
+            'debe': deudas.get(str(i.id), CERO),
+            'salud': ' · '.join(x for x in [f'Alergias: {n.alergias.strip()}' if (n.alergias or '').strip() else '',
+                                             f'Condiciones: {n.condiciones_medicas.strip()}' if (n.condiciones_medicas or '').strip() else '',
+                                             f'Medicación: {n.medicacion_habitual.strip()}' if (n.medicacion_habitual or '').strip() else ''] if x),
+            'tutores': [{'nombre': f'{t.tutor.nombres} {t.tutor.apellidos}', 'parentesco': t.tutor.get_parentesco_display(),
+                         'telefono': t.tutor.telefono, 'alterno': t.tutor.telefono_alt, 'principal': t.es_principal,
+                         'puede_retirar': t.puede_retirar} for t in tutores],
+        })
+
+    def contar(clave):
+        d = {}
+        for x in filas:
+            d[clave(x)] = d.get(clave(x), 0) + 1
+        return sorted(d.items())
+
+    def rango_edad(x):
+        a = x['meses'] // 12
+        return 'Menos de 1 año' if a < 1 else f'{a} año' if a == 1 else f'{a} años'
+    return {
+        'filas': filas, 'ocupacion': ocupacion,
+        'por_turno': contar(lambda x: (x['inscripcion'].sucursal.nombre, x['inscripcion'].turno.nombre)),
+        'por_modalidad': contar(lambda x: x['inscripcion'].get_modalidad_pago_display()),
+        'por_genero': contar(lambda x: x['nino'].get_genero_display()),
+        'por_edad': sorted(contar(rango_edad), key=lambda kv: (kv[0] != 'Menos de 1 año', int(kv[0].split()[0]) if kv[0][0].isdigit() else 0)),
+        'con_deuda': sum(1 for x in filas if x['debe'] > 0), 'con_salud': sum(1 for x in filas if x['salud']),
+        'con_plan_misael': sum(1 for x in filas if x['nino'].tiene_plan_misael),
+        'sin_tutor': [x for x in filas if not x['tutores']],
+    }
+
+
+def detalle_inventario(f):
+    """Stock actual por categoría y los movimientos (entradas, salidas, ajustes) del período."""
+    from inventario.models import MovimientoInventario as Mov
+    items = list(consulta_inventario(f))
+    movs = (Mov.objects.filter(item__in=[i.id for i in items], fecha__gte=f.desde, fecha__lte=f.hasta)
+            .select_related('item__sucursal', 'registrado_por').order_by('fecha', 'created_at'))
+    por_item = {}
+    lista = []
+    for m in movs:
+        x = por_item.setdefault(m.item_id, {'entradas': 0, 'salidas': 0, 'ajuste': 0, 'movs': 0})
+        x['movs'] += 1
+        if m.tipo == Mov.TIPO_ENTRADA:
+            x['entradas'] += m.cantidad
+            delta = m.cantidad
+        elif m.tipo == Mov.TIPO_SALIDA:
+            x['salidas'] += m.cantidad
+            delta = -m.cantidad
+        else:
+            delta = (m.stock_resultante - m.stock_anterior) if m.stock_resultante is not None and m.stock_anterior is not None else None
+            x['ajuste'] += delta or 0
+        lista.append({'fecha': m.fecha, 'item': m.item.nombre, 'sucursal': m.item.sucursal.nombre, 'tipo': m.get_tipo_display(),
+                      'tipo_clave': m.tipo, 'cantidad': m.cantidad, 'delta': delta, 'unidad': m.item.unidad, 'motivo': m.motivo,
+                      'anterior': m.stock_anterior, 'resultante': m.stock_resultante,
+                      'usuario': m.registrado_por.nombre_completo if m.registrado_por else 'Sin registrar'})
+    categorias = {}
+    for it in items:
+        c = categorias.setdefault((it.sucursal.nombre, it.get_categoria_display()), {'items': 0, 'unidades': 0, 'bajos': 0})
+        c['items'] += 1
+        c['unidades'] += it.stock_actual
+        c['bajos'] += 1 if it.alerta_stock_bajo else 0
+    return {
+        'items': items, 'por_item': por_item, 'movimientos': lista, 'categorias': sorted(categorias.items()),
+        'agotados': [i for i in items if i.stock_actual == 0],
+        'bajos': [i for i in items if i.alerta_stock_bajo and i.stock_actual > 0],
+        'sin_movimiento': [i for i in items if i.id not in por_item],
+    }
+
+
 EXPORTADORES = {
     'asistencia': export_asistencia,
     'cobros':     export_cobros,
@@ -530,6 +1025,7 @@ EXPORTADORES = {
     'inventario': export_inventario,
     'deudas':     export_deudas,
     'cierre-caja': export_cierre_caja,
+    'informe-economico': export_informe_economico,
 }
 
 

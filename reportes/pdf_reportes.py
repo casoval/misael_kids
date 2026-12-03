@@ -201,10 +201,15 @@ class Informe:
                       colWidths=[self.ancho, 0])
         barra.setStyle(TableStyle([('LINEBEFORE', (0, 0), (0, 0), 4, self.color), ('LEFTPADDING', (0, 0), (0, 0), 7),
                                    ('TOPPADDING', (0, 0), (-1, -1), 1), ('BOTTOMPADDING', (0, 0), (-1, -1), 1)]))
+        barra.keepWithNext = True
         bloque = [Spacer(1, 0.2 * cm), barra]
         if nota:
-            bloque.append(Paragraph(_esc(nota), ST_NOTA))
-        bloque.append(Spacer(1, 0.12 * cm))
+            p_nota = Paragraph(_esc(nota), ST_NOTA)
+            p_nota.keepWithNext = True
+            bloque.append(p_nota)
+        esp = Spacer(1, 0.12 * cm)
+        esp.keepWithNext = True
+        bloque.append(esp)
         self.historia += bloque
 
     def tabla(self, cabecera, filas, anchos, derecha=(), centro=(), total=None, vacio='Sin registros en este período.',
@@ -310,16 +315,103 @@ def _fecha_hora(dt):
 # ══════════════════════════════════════════════════════════════════
 #  1. INFORME ECONÓMICO
 # ══════════════════════════════════════════════════════════════════
+def _txt_pagos(c):
+    """'12/07 Efectivo rec. 34 Bs. 200,00 · 20/07 QR rec. 41 Bs. 450,00' (los de otro período con *)."""
+    nombres = dict(METODOS)
+    partes = []
+    for p in c['pagos']:
+        recibo = f" rec. {p['recibo']}" if p['recibo'] else ''
+        con_abono = ' (de abono)' if p['con_abono'] else ''
+        marca = '' if p['en_periodo'] else ' *'
+        partes.append(f"{p['fecha']:%d/%m/%y} {nombres.get(p['metodo'], p['metodo'])}{recibo}{con_abono} Bs. {num(p['monto'])}{marca} [{p['usuario']}]")
+    for d in c['devoluciones']:
+        partes.append(f"{d['fecha']:%d/%m/%y} DEVOLUCIÓN{' a cuenta' if d['a_cuenta'] else ''} Bs. {num(d['monto'])}")
+    return ' · '.join(partes) if partes else 'Sin pagos'
+
+
+def _detalle_economico_pdf(r, det, f):
+    """Resumen por sucursal y sala, y luego el detalle niño por niño con cada cobro y sus pagos."""
+    t = det['totales']
+    r.seccion('Resumen por sucursal y sala',
+              'Emitido y condonado: cobros emitidos en el período. Recibido: dinero que entró a caja en el período, neto de '
+              'devoluciones. Falta cobrar: saldo de los cobros listados. Debe hoy: deuda actual del niño (cobro por adelantado).')
+    filas = []
+    for s in det['sucursales']:
+        for sa in s['salas']:
+            x = sa['totales']
+            filas.append([s['nombre'], sa['nombre'], str(x['ninos']), num(x['emitido']), num(x['condonado']),
+                          num(x['neto']), num(x['saldo']), num(x['deuda_hoy'])])
+        if len(s['salas']) > 1:
+            x = s['totales']
+            filas.append([s['nombre'], 'Subtotal sucursal', str(x['ninos']), num(x['emitido']), num(x['condonado']),
+                          num(x['neto']), num(x['saldo']), num(x['deuda_hoy'])])
+    r.tabla(['Sucursal', 'Sala', 'Niños', 'Emitido', 'Condonado', 'Recibido (neto)', 'Falta cobrar', 'Debe hoy'], filas,
+            [2.6, 2.6, 1, 1.5, 1.5, 1.7, 1.5, 1.5], derecha={2, 3, 4, 5, 6, 7},
+            resaltar=lambda i, fila: COLOR_GRIS_CLARO if fila[1] == 'Subtotal sucursal' else None,
+            total=['TOTAL', '', str(t['ninos']), num(t['emitido']), num(t['condonado']), num(t['neto']),
+                   num(t['saldo']), num(t['deuda_hoy'])],
+            vacio='No hubo movimiento económico en este período.')
+
+    r.seccion('Detalle por niño',
+              'Cada cobro del niño (mensualidad, días, extras) con lo emitido, quién y cómo pagó, y lo que falta. '
+              '* = pago hecho fuera del período elegido (p. ej. de una mensualidad de otro mes).')
+    usados = 0
+    for s in det['sucursales']:
+        for sa in s['salas']:
+            if usados >= MAX_FILAS_DETALLE:
+                break
+            filas = []
+            for n in sa['ninos']:
+                x = n['totales']
+                primero = True
+                for c in n['cobros']:
+                    filas.append([n['nino'] if primero else '', c['concepto'], num(c['monto']), num(c['condonado']),
+                                  num(c['pagado']), _txt_pagos(c), num(c['saldo']), c['estado']])
+                    primero = False
+                for a in n['abonos']:
+                    filas.append([n['nino'] if primero else '', 'Abono a cuenta (por día)', '', '', num(a['monto']),
+                                  f"{a['fecha']:%d/%m/%y} {dict(METODOS).get(a['metodo'], a['metodo'])}"
+                                  f"{' rec. ' + str(a['recibo']) if a['recibo'] else ''} Bs. {num(a['monto'])}",
+                                  '', 'Saldo a favor'])
+                    primero = False
+                for d in n['devoluciones_cuenta']:
+                    filas.append([n['nino'] if primero else '', 'Devolución de saldo a favor', '', '', '',
+                                  f"{d['fecha']:%d/%m/%y} DEVOLUCIÓN Bs. {num(d['monto'])}", '', ''])
+                    primero = False
+                if primero:
+                    filas.append([n['nino'], 'Sin movimiento en el período', '', '', '', '', '', ''])
+                debe = f"DEBE HOY Bs. {num(n['deuda_hoy'])}" if n['deuda_hoy'] > 0 else 'Sin deuda hoy'
+                tutor = f" · Tutor: {n['tutor']}" + (f' ({n['telefono']})' if n['telefono'] else '') if n['tutor'] and n['deuda_hoy'] > 0 else ''
+                filas.append(['', f"Total de {n['nino']} · recibido Bs. {num(x['neto'])}", num(x['emitido']), num(x['condonado']),
+                              '', f'{debe}{tutor}', num(x['saldo']), ''])
+            usados += len(filas)
+            r.historia.append(Paragraph(
+                f"<b>{_esc(s['nombre'])} · {_esc(sa['nombre'])}</b> — {sa['totales']['ninos']} niño(s)", ST_CELDA))
+            r.tabla(['Niño', 'Concepto', 'Monto', 'Condon.', 'Pagado', 'Pagos (fecha · método · recibo · monto [cobró])', 'Falta', 'Estado'],
+                    filas, [2.4, 3.2, 1.1, 1.1, 1.1, 5, 1.1, 1.3], derecha={2, 3, 4, 6},
+                    resaltar=lambda i, fila: (COLOR_GRIS_CLARO if fila[1].startswith('Total de ')
+                                              else COLOR_CORAL_CLARO if fila[7] == 'Vencido' else None),
+                    total=['TOTAL SALA', '', num(sa['totales']['emitido']), num(sa['totales']['condonado']), '',
+                           f"Recibido neto Bs. {num(sa['totales']['neto'])} · Debe hoy Bs. {num(sa['totales']['deuda_hoy'])}",
+                           num(sa['totales']['saldo']), ''])
+    if usados >= MAX_FILAS_DETALLE:
+        r.nota(f'Por tamaño se cortó el detalle en unas {MAX_FILAS_DETALLE} filas; acorta el período o filtra por sala. '
+               'El Excel trae todo sin recorte.')
+    r.nota('El sistema registra quién cobró (el personal) y a qué niño; no guarda qué familiar entregó el dinero.')
+
+
+
 def informe_economico(f, usuario):
     cobros = services.resumen_cobros_del_periodo(f.desde, f.hasta, f.sucursal)
+    det = services.detalle_economico(f.desde, f.hasta, f.sucursal, f.sala)
     from inscripciones.services import resumen_financiero_rango
     caja = resumen_financiero_rango(f.desde, f.hasta, f.sucursal)
     cierre = services.cierre_caja(f.desde, f.hasta, f.sucursal)
     deudas = services.listar_deudas(f.sucursal)
     cm = caja['caja_mes']
 
-    r = Informe('Económico', '', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO, usuario, nombre_sucursal=_sucursal(f))
-    r.filtros(_filtros_base(f))
+    r = Informe('Económico', '', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
+    r.filtros(_filtros_base(f, con_sala=True))
     r.cifras([
         ('Dinero que entró (neto)', bs(cm['neto']), f"{cm['cantidad_pagos']} cobro(s) · {cm['cantidad_devoluciones']} devolución(es)",
          COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
@@ -364,11 +456,7 @@ def informe_economico(f, usuario):
              ['Niños que no están al día (por adelantado)', str(deudas['cantidad']), num(deudas['monto'])]]
     r.tabla(['Concepto', 'Cantidad', 'Bs.'], filas, [5, 1.5, 2], derecha={1, 2})
 
-    if deudas['filas']:
-        r.seccion('Mayores deudas', 'Los 10 niños que más deben. El listado completo está en el informe "Deudas".')
-        filas = [[x['nino'], x['sala'], x['modalidad'], x['tutor'] or '—', x['telefono'] or '—', num(x['debe'])]
-                 for x in deudas['filas'][:10]]
-        r.tabla(['Niño', 'Sala', 'Modalidad', 'Tutor', 'Teléfono', 'Debe (Bs.)'], filas, [3, 2, 1.8, 2.6, 1.6, 1.6], derecha={5})
+    _detalle_economico_pdf(r, det, f)
     return r.construir(f'Informe económico · {f.etiqueta}'), f'informe_economico_{f.sufijo}.pdf', cobros['cantidad']
 
 
@@ -443,20 +531,19 @@ def cierre_de_caja(f, usuario):
     return r.construir(f'Cierre de caja · {f.etiqueta}'), f'cierre_caja_{f.sufijo}.pdf', len(c['movimientos'])
 
 
+def _txt_pagos_simple(pagos):
+    partes = [f"{p['fecha']:%d/%m/%y} {p['metodo']}{' rec. ' + str(p['recibo']) if p['recibo'] else ''} Bs. {num(p['monto'])}"
+              f"{' (abono)' if p['con_abono'] else ''}" for p in pagos]
+    return ' · '.join(partes) if partes else 'Sin pagos'
+
+
 # ══════════════════════════════════════════════════════════════════
 #  3. ASISTENCIA
 # ══════════════════════════════════════════════════════════════════
 def informe_asistencia(f, usuario):
     res = services.resumen_asistencia(f.desde, f.hasta, f.sucursal, f.sala)
-    f_sin_estado = services.Filtros(**{**f.__dict__, 'estado': None})
-    por_nino = {}
-    for a in services.consulta_asistencia(f_sin_estado):
-        i = a.inscripcion
-        x = por_nino.setdefault(i.id, {'nino': i.nino.nombre_completo, 'sala': i.sala.nombre, 'turno': i.turno.nombre,
-                                       'presente': 0, 'ausente': 0, 'justificado': 0})
-        x['presente' if a.estado == Asistencia.ESTADO_PRESENTE else
-          'justificado' if a.estado == Asistencia.ESTADO_AUSENTE_JUSTIFICADO else 'ausente'] += 1
-    ninos = sorted(por_nino.values(), key=lambda x: (x['sala'], x['nino']))
+    d = services.detalle_asistencia(f)
+    ninos = d['ninos']
 
     r = Informe('Asistencia', '', COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO, usuario, horizontal=True,
                 nombre_sucursal=_sucursal(f))
@@ -469,24 +556,65 @@ def informe_asistencia(f, usuario):
         ('Presentes', str(res['presentes']), 'registros', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
         ('Ausentes justificados', str(res['justificados']), 'avisaron con permiso', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
         ('Ausentes sin justificar', str(res['ausentes']), 'faltas', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Niños con alerta', str(len(d['alertas'])), '3 o más faltas sin justificar', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Retiros no autorizados', str(len(d['retiros_no_autorizados'])), 'revisar con dirección',
+         COLOR_CORAL_OSCURO if d['retiros_no_autorizados'] else COLOR_VERDE_OSCURO,
+         COLOR_CORAL_CLARO if d['retiros_no_autorizados'] else COLOR_VERDE_CLARO),
+        ('Niños con registros', str(len(ninos)), 'en el período', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
+        ('Días con registro', str(len(d['dias'])), 'días distintos', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
     ])
-    r.seccion('Asistencia por sala')
-    filas = [[s['sala_nombre'], str(s['presentes']), str(s['justificados']), str(s['ausentes']), str(s['total']), pct(s['porcentaje'])]
-             for s in res['por_sala']]
-    r.tabla(['Sala', 'Presentes', 'Justificados', 'Ausentes', 'Total', '% asistencia'], filas, [4, 1.4, 1.4, 1.4, 1.2, 1.5],
-            derecha={1, 2, 3, 4, 5},
-            total=['TOTAL', str(res['presentes']), str(res['justificados']), str(res['ausentes']), str(res['total']), pct(res['porcentaje'])],
+
+    if len(d['sucursales']) > 1:
+        r.seccion('Asistencia por sucursal')
+        r.tabla(['Sucursal', 'Presentes', 'Justificados', 'Ausentes', 'Total', '% asistencia'],
+                [[s['sucursal'], str(s['presentes']), str(s['justificados']), str(s['ausentes']), str(s['total']), pct(s['porcentaje'])]
+                 for s in d['sucursales']], [4, 1.4, 1.4, 1.4, 1.2, 1.5], derecha={1, 2, 3, 4, 5})
+
+    r.seccion('Asistencia por sala', 'Entrada y salida son el promedio de las horas registradas de los niños presentes.')
+    filas = [[s['sucursal'], s['sala'], str(s['presentes']), str(s['justificados']), str(s['ausentes']), str(s['total']),
+              pct(s['porcentaje']), s['hora_entrada'] or '—', s['hora_salida'] or '—'] for s in d['salas']]
+    r.tabla(['Sucursal', 'Sala', 'Presentes', 'Justificados', 'Ausentes', 'Total', '% asistencia', 'Entrada prom.', 'Salida prom.'],
+            filas, [2.4, 2.6, 1.3, 1.4, 1.3, 1.1, 1.4, 1.4, 1.4], derecha={2, 3, 4, 5, 6}, centro={7, 8},
+            total=['TOTAL', '', str(res['presentes']), str(res['justificados']), str(res['ausentes']), str(res['total']),
+                   pct(res['porcentaje']), '', ''],
             vacio='Sin registros de asistencia en este período.')
 
+    if len(d['dias']) > 1:
+        r.seccion('Asistencia día por día')
+        dias_es = ['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom']
+        r.tabla(['Fecha', 'Día', 'Presentes', 'Justificados', 'Ausentes', 'Total', '% asistencia'],
+                [[x['fecha'].strftime('%d/%m/%Y'), dias_es[x['fecha'].weekday()], str(x['presentes']), str(x['justificados']),
+                  str(x['ausentes']), str(x['total']), pct(x['porcentaje'])] for x in d['dias']][:MAX_FILAS_DETALLE],
+                [1.6, 0.8, 1.2, 1.3, 1.2, 1, 1.3], derecha={2, 3, 4, 5, 6}, centro={1},
+                resaltar=lambda i, fila: COLOR_CORAL_CLARO if (d['dias'][i]['porcentaje'] or 100) < 60 else None)
+
+    if d['alertas']:
+        r.seccion('Niños con faltas a seguir', 'Tienen 3 o más faltas sin justificar en el período o 3 seguidas. '
+                  'Conviene llamar al tutor.')
+        r.tabla(['Niño', 'Sucursal', 'Sala', 'Faltas sin justificar', 'Máx. seguidas', 'Última falta', '% asistencia'],
+                [[x['nino'], x['sucursal'], x['sala'], str(x['ausentes']), str(x['racha_max']),
+                  x['ultima_falta'].strftime('%d/%m/%Y') if x['ultima_falta'] else '—', pct(x['porcentaje'])] for x in d['alertas']],
+                [3.2, 2, 2, 1.6, 1.3, 1.5, 1.3], derecha={3, 4, 6}, centro={5})
+
+    if d['motivos']:
+        r.seccion('Motivos de ausencia', 'Cuántas veces se registró cada motivo (más frecuentes primero).')
+        r.tabla(['Motivo', 'Tipo', 'Veces'], [[m['motivo'], m['tipo'], str(m['veces'])] for m in d['motivos'][:25]],
+                [7, 2, 1], derecha={2})
+
+    if d['retiros_no_autorizados']:
+        r.seccion('Retiros no autorizados', 'Niños que se llevó alguien marcado como "retiro no autorizado".')
+        r.tabla(['Fecha', 'Niño', 'Sala', 'Retiró', 'Hora', 'Observación'],
+                [[x['fecha'].strftime('%d/%m/%Y'), x['nino'], x['sala'], x['retiro'], x['hora'] or '—', x['obs'] or ''] for x in d['retiros_no_autorizados']],
+                [1.4, 3, 2, 2.6, 0.9, 4], centro={4},
+                resaltar=lambda i, fila: COLOR_CORAL_CLARO)
+
     r.seccion('Asistencia de cada niño', 'Las filas en rojo claro son niños con asistencia menor al 60%.')
-    def porcentaje(x):
-        t = x['presente'] + x['ausente'] + x['justificado']
-        return round(x['presente'] * 100 / t, 1) if t else None
-    filas = [[x['nino'], x['sala'], x['turno'], str(x['presente']), str(x['justificado']), str(x['ausente']),
-              str(x['presente'] + x['ausente'] + x['justificado']), pct(porcentaje(x))] for x in ninos]
-    r.tabla(['Niño', 'Sala', 'Turno', 'Presente', 'Justif.', 'Ausente', 'Total', '%'], filas,
-            [3.6, 2.2, 1.8, 1.1, 1.1, 1.1, 1, 1], derecha={3, 4, 5, 6, 7},
-            resaltar=lambda i, fila: COLOR_CORAL_CLARO if (porcentaje(ninos[i]) or 100) < 60 else None,
+    filas = [[x['nino'], x['sucursal'], x['sala'], x['turno'], str(x['presentes']), str(x['justificados']), str(x['ausentes']),
+              str(x['total']), pct(x['porcentaje']), str(x['racha_max']), x['hora_entrada'] or '—', x['hora_salida'] or '—']
+             for x in ninos]
+    r.tabla(['Niño', 'Sucursal', 'Sala', 'Turno', 'Pres.', 'Justif.', 'Aus.', 'Total', '%', 'Faltas seguidas', 'Entrada', 'Salida'], filas,
+            [3.2, 1.8, 1.9, 1.6, 0.8, 0.9, 0.8, 0.9, 1, 1.1, 1, 1], derecha={4, 5, 6, 7, 8, 9}, centro={10, 11},
+            resaltar=lambda i, fila: COLOR_CORAL_CLARO if (ninos[i]['porcentaje'] or 100) < 60 else None,
             vacio='Sin registros de asistencia en este período.')
 
     if f.estado:
@@ -494,9 +622,9 @@ def informe_asistencia(f, usuario):
         r.seccion(f"Detalle: {dict(Asistencia.ESTADOS).get(f.estado, f.estado)}")
         filas = [[a.fecha.strftime('%d/%m/%Y'), a.inscripcion.nino.nombre_completo, a.inscripcion.sala.nombre,
                   a.inscripcion.turno.nombre, services._hora(a.hora_entrada) or '—', services._hora(a.hora_salida) or '—',
-                  a.motivo_ausencia or ''] for a in qs[:MAX_FILAS_DETALLE]]
-        r.tabla(['Fecha', 'Niño', 'Sala', 'Turno', 'Entrada', 'Salida', 'Motivo de ausencia'], filas,
-                [1.4, 3, 2, 1.8, 1, 1, 3.2], centro={4, 5}, vacio='Ningún registro con ese estado.')
+                  a.entregado_por or '—', a.retirado_por or '—', a.motivo_ausencia or ''] for a in qs[:MAX_FILAS_DETALLE]]
+        r.tabla(['Fecha', 'Niño', 'Sala', 'Turno', 'Entrada', 'Salida', 'Entregó', 'Retiró', 'Motivo de ausencia'], filas,
+                [1.4, 2.8, 1.8, 1.6, 0.9, 0.9, 2, 2, 3], centro={4, 5}, vacio='Ningún registro con ese estado.')
         if len(qs) > MAX_FILAS_DETALLE:
             r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} registros.')
     return r.construir(f'Asistencia · {f.etiqueta}'), f'asistencia_{f.sufijo}.pdf', len(ninos)
@@ -505,25 +633,25 @@ def informe_asistencia(f, usuario):
 # ══════════════════════════════════════════════════════════════════
 #  4. COBROS
 # ══════════════════════════════════════════════════════════════════
-def informe_cobros(f, usuario):
-    cobros = list(services.consulta_cobros(f)[:MAX_FILAS_DETALLE + 1])
-    recortado = len(cobros) > MAX_FILAS_DETALLE
-    cobros = cobros[:MAX_FILAS_DETALLE]
-    filas, emitido = [], CERO
-    pagado_t = saldo_t = CERO
-    for c in cobros:
-        pagado, saldo = services.pagado_y_saldo(c)
-        if c.estado != Cobro.ESTADO_ANULADO:
-            emitido += c.monto_final
-            pagado_t += pagado
-            saldo_t += saldo
-        i = c.inscripcion
-        filas.append([c.fecha_emision.strftime('%d/%m/%Y'), i.nino.nombre_completo, i.sala.nombre, c.get_tipo_display(),
-                      c.periodo if c.tipo != Cobro.TIPO_MENSUALIDAD else f'{c.periodo_inicio:%d/%m/%Y}' if c.periodo_inicio else c.periodo,
-                      num(c.monto_final), num(pagado), num(saldo), c.get_estado_display()])
+def _tabla_grupo(r, titulo, nota, datos, etiqueta, tot):
+    """Tabla 'por X' con cobros, emitido, condonado, cobrado y falta. datos: [(clave, valores)]."""
+    r.seccion(titulo, nota)
+    filas = [[etiqueta(k), str(v['cobros']), num(v['emitido']), num(v['condonado']), num(v['pagado']), num(v['saldo'])]
+             for k, v in datos]
+    r.tabla(['', 'Cobros', 'Emitido', 'Condonado', 'Cobrado', 'Falta cobrar'], filas, [3.2, 1, 1.5, 1.5, 1.5, 1.5],
+            derecha={1, 2, 3, 4, 5},
+            total=['TOTAL', str(sum(v['cobros'] for _, v in datos)), num(tot['emitido']), num(tot['condonado']),
+                   num(tot['pagado']), num(tot['saldo'])] if datos else None)
 
-    r = Informe('Cobros', '', COLOR_NARANJA, COLOR_AMARILLO_CLARO, usuario,
-                horizontal=True, nombre_sucursal=_sucursal(f))
+
+def informe_cobros(f, usuario):
+    d = services.detalle_cobros(f)
+    filas_d = d['filas']
+    recortado = len(filas_d) > MAX_FILAS_DETALLE
+    t = d['totales']
+    vencido = sum((v['saldo'] for k, v in d['por_tramo'] if k != 'Al día (no vencido)'), CERO)
+
+    r = Informe('Cobros', '', COLOR_NARANJA, COLOR_AMARILLO_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
     pares = _filtros_base(f, con_sala=True)
     if f.estado:
         pares.append(('Estado', dict(Cobro.ESTADOS).get(f.estado, f.estado)))
@@ -532,44 +660,101 @@ def informe_cobros(f, usuario):
     pares.append(('Fecha usada', 'fecha de emisión del cobro'))
     r.filtros(pares)
     r.cifras([
-        ('Cobros', str(len(cobros)), 'en la lista', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
-        ('Emitido', bs(emitido), 'sin anulados', COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO),
-        ('Cobrado', bs(pagado_t), 'neto de devoluciones', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
-        ('Falta cobrar', bs(saldo_t), 'saldo pendiente', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Cobros', str(len(filas_d)), 'en la lista', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
+        ('Emitido', bs(t['emitido']), 'sin anulados', COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO),
+        ('Cobrado', bs(t['pagado']), 'neto de devoluciones', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
+        ('Falta cobrar', bs(t['saldo']), 'saldo pendiente', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Condonado', bs(t['condonado']), 'perdonado a las familias', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
+        ('Ya vencido', bs(vencido), 'saldo con fecha de vencimiento pasada', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('% cobrado', pct(round(t['pagado'] * 100 / t['emitido'], 1) if t['emitido'] else None), 'de lo emitido', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
     ])
-    r.seccion('Lista de cobros')
-    def fondo(i, fila):
-        return COLOR_CORAL_CLARO if fila[8] == 'Vencido' else None
-    r.tabla(['Emisión', 'Niño', 'Sala', 'Tipo', 'Período', 'Monto', 'Pagado', 'Saldo', 'Estado'], filas,
-            [1.3, 3, 2, 1.4, 1.8, 1.1, 1.1, 1.1, 1.3], derecha={5, 6, 7}, resaltar=fondo,
-            total=['', '', '', '', 'TOTALES', num(emitido), num(pagado_t), num(saldo_t), ''],
+
+    if len(d['por_sucursal']) > 1:
+        _tabla_grupo(r, 'Por sucursal', None, d['por_sucursal'], lambda k: k, t)
+    _tabla_grupo(r, 'Por sala', None, d['por_sala'], lambda k: f'{k[0]} · {k[1]}', t)
+    _tabla_grupo(r, 'Por tipo de cobro', None, d['por_tipo'], lambda k: k, t)
+    r.seccion('Por estado', 'Los anulados se cuentan pero no suman dinero.')
+    r.tabla(['Estado', 'Cobros', 'Emitido', 'Cobrado', 'Falta cobrar'],
+            [[k, str(v['cobros']), num(v['emitido']), num(v['pagado']), num(v['saldo'])] for k, v in d['por_estado']],
+            [3, 1, 1.5, 1.5, 1.5], derecha={1, 2, 3, 4})
+    if d['por_tramo']:
+        r.seccion('Antigüedad del saldo pendiente', 'Días desde que venció cada cobro que aún tiene saldo.')
+        r.tabla(['Tramo', 'Cobros con saldo', 'Falta cobrar'], [[k, str(v['cobros']), num(v['saldo'])] for k, v in d['por_tramo']],
+                [3, 1.5, 1.5], derecha={1, 2})
+    if d['por_metodo']:
+        r.seccion('Cómo se pagó', 'Pagos de los cobros de esta lista, sin importar la fecha del pago.')
+        r.tabla(['Método', 'Pagos', 'Monto'], [[k, str(v['cobros']), num(v['pagado'])] for k, v in d['por_metodo']],
+                [3, 1.5, 1.5], derecha={1, 2})
+
+    r.seccion('Lista de cobros con sus pagos', 'Rojo claro: cobro vencido con saldo. Gris: anulado.')
+    filas = []
+    visibles = filas_d[:MAX_FILAS_DETALLE]
+    for x in visibles:
+        c = x['cobro']
+        filas.append([c.fecha_emision.strftime('%d/%m/%y'), x['nino'], f"{x['sucursal']} · {x['sala']}", x['concepto'],
+                      c.fecha_vencimiento.strftime('%d/%m/%y') if c.fecha_vencimiento else '—', num(c.monto_final),
+                      num(c.monto_condonado) if c.monto_condonado else '', num(x['pagado']), num(x['saldo']),
+                      f"{x['atraso']} d" if x['atraso'] else '', _txt_pagos_simple(x['pagos']), c.get_estado_display()])
+    r.tabla(['Emisión', 'Niño', 'Sucursal · Sala', 'Concepto', 'Vence', 'Monto', 'Condon.', 'Pagado', 'Saldo', 'Atraso',
+             'Pagos (fecha · método · recibo · monto)', 'Estado'], filas,
+            [1.6, 2, 1.8, 2.2, 1.6, 1.3, 1.4, 1.3, 1.3, 1.1, 3, 1.4], derecha={5, 6, 7, 8, 9},
+            resaltar=lambda i, fila: (COLOR_GRIS_CLARO if visibles[i]['anulado']
+                                      else COLOR_CORAL_CLARO if visibles[i]['atraso'] else None),
+            total=['', '', '', 'TOTALES', '', num(t['emitido']), num(t['condonado']), num(t['pagado']), num(t['saldo']), '', '', ''],
             vacio='No hay cobros con esos filtros.')
     if recortado:
-        r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} cobros; para ver todos acorta el período.')
-    return r.construir(f'Cobros · {f.etiqueta}'), f'cobros_{f.sufijo}.pdf', len(cobros)
+        r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} cobros; los totales de arriba sí incluyen todos. El Excel trae todo.')
+    return r.construir(f'Cobros · {f.etiqueta}'), f'cobros_{f.sufijo}.pdf', len(filas_d)
 
 
 # ══════════════════════════════════════════════════════════════════
 #  5. DEUDAS
 # ══════════════════════════════════════════════════════════════════
 def informe_deudas(f, usuario):
-    d = services.listar_deudas(f.sucursal, f.sala)
+    d = services.detalle_deudas(f.sucursal, f.sala)
+    filas_d = d['filas']
+    mayor = filas_d[0] if filas_d else None
     r = Informe('Deudas', '', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
     r.filtros([('Situación', f'al {date.today():%d/%m/%Y}'), *_filtros_base(f, con_sala=True, con_periodo=False)])
     r.cifras([
         ('Niños con deuda', str(d['cantidad']), 'no están al día', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
         ('Total que deben', bs(d['monto']), 'suma de todas las deudas', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
-    ], por_fila=4)
+        ('Deuda promedio', bs(d['monto'] / d['cantidad']) if d['cantidad'] else bs(0), 'por niño', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
+        ('Mayor deuda', bs(mayor['debe']) if mayor else bs(0), mayor['nino'] if mayor else 'Nadie debe', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+    ])
     r.nota('Se cobra por adelantado: en "por día" cuentan los días acordados o asistidos sin pagar; en "mensual", las '
            'mensualidades ya iniciadas sin pagar. También suma lo que quedó debiendo en una inscripción anterior. '
            'Mientras haya deuda no se puede cambiar de modalidad.')
-    r.seccion('Niños con deuda, de mayor a menor')
-    filas = [[x['nino'], x['sala'], x['turno'], x['modalidad'], x['tutor'] or '—', x['telefono'] or '—',
-              num(x['propia']), num(x['anterior']), num(x['debe'])] for x in d['filas']]
-    r.tabla(['Niño', 'Sala', 'Turno', 'Modalidad', 'Tutor', 'Teléfono', 'Actual', 'Anterior', 'Debe (Bs.)'], filas,
-            [3, 2, 1.7, 1.5, 2.6, 1.4, 1, 1, 1.2], derecha={6, 7, 8},
-            total=['', '', '', '', '', 'TOTAL', '', '', num(d['monto'])],
-            vacio='Todos los niños están al día.')
+
+    r.seccion('Deuda por sucursal y sala')
+    filas = [[f'{k[0]} · {k[1]}', str(v['ninos']), num(v['debe'])] for k, v in d['por_sala']]
+    r.tabla(['Sucursal · Sala', 'Niños', 'Debe (Bs.)'], filas, [5, 1, 1.5], derecha={1, 2},
+            total=['TOTAL', str(d['cantidad']), num(d['monto'])], vacio='Todos los niños están al día.')
+    if d['por_tramo']:
+        r.seccion('Antigüedad de la deuda', 'Según el cobro más atrasado de cada niño. "Al día (no vencido)": debe por '
+                  'adelantado pero aún no pasó la fecha de vencimiento.')
+        r.tabla(['Tramo', 'Niños', 'Debe (Bs.)'], [[k, str(v['ninos']), num(v['debe'])] for k, v in d['por_tramo']],
+                [4, 1, 1.5], derecha={1, 2})
+
+    r.seccion('Niños con deuda, de mayor a menor', 'Con cada cobro pendiente y cómo contactar a la familia. '
+              'Rojo claro: tiene un cobro vencido.')
+    filas = []
+    for x in filas_d[:MAX_FILAS_DETALLE]:
+        pend = ' · '.join(f"{p['concepto']} vence {p['vencimiento']:%d/%m/%y} Bs. {num(p['saldo'])}"
+                          + (f" ({p['atraso']} d de atraso)" if p['atraso'] else '') for p in x['pendientes'])
+        if x['sin_cobro_emitido'] > 0:
+            pend += (' · ' if pend else '') + f"Bs. {num(x['sin_cobro_emitido'])} de días/periodos aún sin cobro emitido"
+        contactos = ' · '.join(f"{c['nombre']} ({c['parentesco']}) {c['telefono']}" + (f" / {c['alterno']}" if c['alterno'] else '')
+                               for c in x['contactos']) or '—'
+        filas.append([x['nino'], f"{x['sucursal']} · {x['sala']}", x['modalidad'], num(x['propia']), num(x['anterior']),
+                      num(x['debe']), f"{x['atraso']} d" if x['atraso'] else '', pend or x['detalle'] or '—', contactos])
+    visibles = filas_d[:MAX_FILAS_DETALLE]
+    r.tabla(['Niño', 'Sucursal · Sala', 'Modalidad', 'Actual', 'Anterior', 'Debe (Bs.)', 'Atraso', 'Cobros pendientes', 'Contactos'],
+            filas, [2.2, 2, 1.6, 1.1, 1.2, 1.3, 1, 4, 3.3], derecha={3, 4, 5, 6},
+            resaltar=lambda i, fila: COLOR_CORAL_CLARO if visibles[i]['atraso'] else None,
+            total=['', '', '', '', 'TOTAL', num(d['monto']), '', '', ''], vacio='Todos los niños están al día.')
+    if len(filas_d) > MAX_FILAS_DETALLE:
+        r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} niños.')
     return r.construir(f'Deudas · {date.today():%d/%m/%Y}'), f'deudas_{date.today():%Y-%m-%d}.pdf', d['cantidad']
 
 
@@ -577,44 +762,103 @@ def informe_deudas(f, usuario):
 #  6. NIÑOS INSCRITOS
 # ══════════════════════════════════════════════════════════════════
 def informe_ninos(f, usuario):
-    insc = list(services.consulta_ninos(f))
-    r = Informe('Niños inscritos', '', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO, usuario, horizontal=True,
-                nombre_sucursal=_sucursal(f))
+    d = services.detalle_ninos(f)
+    filas_d = d['filas']
+    r = Informe('Niños inscritos', '', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
     r.filtros([('Situación', f'al {date.today():%d/%m/%Y}'), *_filtros_base(f, con_sala=True, con_periodo=False)])
-    con_alergia = sum(1 for i in insc if (i.nino.alergias or '').strip())
-    r.cifras([('Niños inscritos', str(len(insc)), 'inscripciones activas', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
-              ('Con alergias', str(con_alergia), 'revisar antes de las comidas', COLOR_NARANJA, COLOR_AMARILLO_CLARO)])
-    r.seccion('Listado')
+    r.cifras([
+        ('Niños inscritos', str(len(filas_d)), 'inscripciones activas', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Con alergias o salud', str(d['con_salud']), 'revisar antes de las comidas', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
+        ('Con deuda', str(d['con_deuda']), 'no están al día', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Plan Misael', str(d['con_plan_misael']), 'con plan del Centro Misael', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO),
+    ])
+    r.seccion('Ocupación por sala', 'Niños inscritos frente a la capacidad máxima de cada sala.')
+    r.tabla(['Sucursal', 'Sala', 'Inscritos', 'Capacidad', 'Lugares libres', 'Ocupación'],
+            [[o['sucursal_nombre'], o['sala_nombre'], str(o['inscritos']), str(o['capacidad']),
+              str(max(o['capacidad'] - o['inscritos'], 0)), pct(o['porcentaje'])] for o in d['ocupacion']],
+            [2.6, 2.6, 1.2, 1.2, 1.4, 1.2], derecha={2, 3, 4, 5},
+            resaltar=lambda i, fila: COLOR_CORAL_CLARO if (d['ocupacion'][i]['porcentaje'] or 0) > 100 else None,
+            vacio='No hay salas activas con esos filtros.')
+    r.seccion('Resumen')
+    resumen = ([['Turno', f'{k[0]} · {k[1]}', str(v)] for k, v in d['por_turno']]
+               + [['Modalidad de pago', k, str(v)] for k, v in d['por_modalidad']]
+               + [['Género', k, str(v)] for k, v in d['por_genero']]
+               + [['Edad', k, str(v)] for k, v in d['por_edad']])
+    r.tabla(['Agrupado por', 'Valor', 'Niños'], resumen, [2, 4, 1], derecha={2})
+    if d['sin_tutor']:
+        r.nota('ATENCIÓN: sin tutor registrado: ' + ', '.join(x['nino'].nombre_completo for x in d['sin_tutor']))
+
+    r.seccion('Listado completo', 'Amarillo: tiene alergias, condiciones o medicación. Rojo claro: tiene deuda.')
     filas = []
-    for i in insc:
-        n = i.nino
-        tutores = sorted(n.tutores.all(), key=lambda x: not x.es_principal)
-        t = tutores[0].tutor if tutores else None
-        filas.append([n.nombre_completo, services._edad_anios(n.edad_en_meses), i.sala.nombre, i.turno.nombre, i.get_modalidad_pago_display(),
-                      n.alergias or '—', f'{t.nombres} {t.apellidos}' if t else '—', t.telefono if t else '—'])
-    r.tabla(['Niño', 'Edad', 'Sala', 'Turno', 'Modalidad', 'Alergias', 'Tutor', 'Teléfono'], filas,
-            [3, 1.6, 1.8, 1.6, 1.3, 1.8, 2.4, 1.3],
-            resaltar=lambda i, fila: COLOR_AMARILLO_CLARO if fila[5] != '—' else None,
+    for x in filas_d:
+        i, n = x['inscripcion'], x['nino']
+        tut = ' · '.join(f"{t['nombre']} ({t['parentesco']}){' - principal' if t['principal'] else ''} {t['telefono']}"
+                         f"{' / ' + t['alterno'] if t['alterno'] else ''}{'' if t['puede_retirar'] else ' [NO retira]'}"
+                         for t in x['tutores']) or 'SIN TUTOR'
+        filas.append([n.nombre_completo, f"{x['edad']} ({n.fecha_nacimiento:%d/%m/%Y})", n.get_genero_display()[:1],
+                      f'{i.sucursal.nombre} · {i.sala.nombre}', i.turno.nombre, i.get_modalidad_pago_display(),
+                      i.fecha_inicio.strftime('%d/%m/%y'), x['salud'] or '—', tut,
+                      f"Debe {num(x['debe'])}" if x['debe'] > 0 else 'Al día'])
+    r.tabla(['Niño', 'Edad (nac.)', 'Gén.', 'Sucursal · Sala', 'Turno', 'Modalidad', 'Inscrito desde', 'Salud', 'Tutores', 'Pago'],
+            filas[:MAX_FILAS_DETALLE], [2.2, 2.1, 0.9, 2.1, 1.3, 1.6, 1.2, 2.6, 4.2, 1.3], centro={2},
+            resaltar=lambda i, fila: (COLOR_CORAL_CLARO if filas_d[i]['debe'] > 0
+                                      else COLOR_AMARILLO_CLARO if filas_d[i]['salud'] else None),
             vacio='No hay niños inscritos con esos filtros.')
-    return r.construir(f'Niños inscritos · {date.today():%d/%m/%Y}'), f'ninos_{date.today():%Y-%m-%d}.pdf', len(insc)
+    return r.construir(f'Niños inscritos · {date.today():%d/%m/%Y}'), f'ninos_{date.today():%Y-%m-%d}.pdf', len(filas_d)
 
 
 # ══════════════════════════════════════════════════════════════════
 #  7. INVENTARIO
 # ══════════════════════════════════════════════════════════════════
 def informe_inventario(f, usuario):
-    items = list(services.consulta_inventario(f))
-    bajos = [i for i in items if i.alerta_stock_bajo]
-    r = Informe('Inventario', '', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO, usuario, nombre_sucursal=_sucursal(f))
-    r.filtros([('Situación', f'al {date.today():%d/%m/%Y}'), ('Sucursal', _sucursal(f))])
-    r.cifras([('Ítems', str(len(items)), 'activos', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO),
-              ('Con stock bajo', str(len(bajos)), 'igual o menor al mínimo', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO)])
-    r.seccion('Stock actual', 'En rojo claro: ítems por reponer.')
-    filas = [[i.sucursal.nombre, i.nombre, i.get_categoria_display(), i.unidad, str(i.stock_actual), str(i.stock_minimo),
-              'Reponer' if i.alerta_stock_bajo else 'Ok'] for i in items]
-    r.tabla(['Sucursal', 'Ítem', 'Categoría', 'Unidad', 'Stock', 'Mínimo', 'Estado'], filas, [2.2, 3.2, 2, 1.6, 1, 1, 1.1],
-            derecha={4, 5}, centro={6}, resaltar=lambda i, fila: COLOR_CORAL_CLARO if fila[6] == 'Reponer' else None,
+    d = services.detalle_inventario(f)
+    items, movs = d['items'], d['movimientos']
+    r = Informe('Inventario', '', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
+    r.filtros([('Stock', f'al {date.today():%d/%m/%Y}'), ('Movimientos', f.etiqueta), ('Sucursal', _sucursal(f))])
+    r.cifras([
+        ('Ítems', str(len(items)), 'activos', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO),
+        ('Agotados', str(len(d['agotados'])), 'stock en cero', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Por reponer', str(len(d['bajos'])), 'igual o menor al mínimo', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
+        ('Movimientos', str(len(movs)), 'en el período', COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO),
+    ])
+    r.seccion('Resumen por sucursal y categoría')
+    r.tabla(['Sucursal', 'Categoría', 'Ítems', 'Unidades en stock', 'Por reponer'],
+            [[k[0], k[1], str(v['items']), str(v['unidades']), str(v['bajos'])] for k, v in d['categorias']],
+            [2.6, 2.6, 1, 1.6, 1.3], derecha={2, 3, 4}, vacio='No hay ítems de inventario.')
+
+    if d['agotados'] or d['bajos']:
+        r.seccion('Lista de reposición', 'Primero los agotados, luego los que están en el mínimo o por debajo.')
+        r.tabla(['Sucursal', 'Ítem', 'Categoría', 'Stock', 'Mínimo', 'Faltan para el mínimo', 'Situación'],
+                [[i.sucursal.nombre, i.nombre, i.get_categoria_display(), f'{i.stock_actual} {i.unidad}', str(i.stock_minimo),
+                  str(max(i.stock_minimo - i.stock_actual, 0)), 'AGOTADO' if i.stock_actual == 0 else 'Por reponer']
+                 for i in d['agotados'] + d['bajos']],
+                [2.2, 3.2, 2, 1.6, 1, 1.6, 1.3], derecha={4, 5}, centro={6},
+                resaltar=lambda i, fila: COLOR_CORAL_CLARO if fila[6] == 'AGOTADO' else COLOR_AMARILLO_CLARO)
+
+    r.seccion('Stock actual y movimiento del período', 'Entradas y salidas del período elegido. Ajuste: diferencia que dejó un ajuste de inventario.')
+    filas = []
+    for i in items:
+        m = d['por_item'].get(i.id, {})
+        filas.append([i.sucursal.nombre, i.nombre, i.get_categoria_display(), i.unidad, str(i.stock_actual), str(i.stock_minimo),
+                      str(m.get('entradas', 0)) if m else '—', str(m.get('salidas', 0)) if m else '—',
+                      f"{m.get('ajuste', 0):+d}" if m and m.get('ajuste') else '—',
+                      'Agotado' if i.stock_actual == 0 else 'Reponer' if i.alerta_stock_bajo else 'Ok'])
+    r.tabla(['Sucursal', 'Ítem', 'Categoría', 'Unidad', 'Stock', 'Mínimo', 'Entradas', 'Salidas', 'Ajustes', 'Estado'], filas,
+            [2, 3.2, 2, 1.4, 0.9, 0.9, 1, 1, 0.9, 1.1], derecha={4, 5, 6, 7, 8}, centro={9},
+            resaltar=lambda i, fila: COLOR_CORAL_CLARO if fila[9] in ('Agotado', 'Reponer') else None,
             vacio='No hay ítems de inventario.')
+
+    r.seccion('Detalle de movimientos del período')
+    r.tabla(['Fecha', 'Sucursal', 'Ítem', 'Tipo', 'Cantidad', 'Stock antes → después', 'Motivo', 'Registró'],
+            [[m['fecha'].strftime('%d/%m/%Y'), m['sucursal'], m['item'], m['tipo'],
+              (f"+{m['cantidad']}" if m['tipo_clave'] == 'entrada' else f"-{m['cantidad']}" if m['tipo_clave'] == 'salida'
+               else f"= {m['cantidad']}") + f" {m['unidad']}",
+              f"{m['anterior']} → {m['resultante']}" if m['anterior'] is not None and m['resultante'] is not None else '—',
+              m['motivo'], m['usuario']] for m in movs[:MAX_FILAS_DETALLE]],
+            [1.3, 1.8, 2.8, 2.3, 1.4, 1.7, 3.4, 1.8], derecha={4}, centro={5},
+            vacio='No hubo movimientos de inventario en este período.')
+    if d['sin_movimiento'] and movs:
+        r.nota(f"{len(d['sin_movimiento'])} ítem(s) no tuvieron ningún movimiento en el período.")
     return r.construir(f'Inventario · {date.today():%d/%m/%Y}'), f'inventario_{date.today():%Y-%m-%d}.pdf', len(items)
 
 
