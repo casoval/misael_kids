@@ -1,0 +1,117 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Respaldo — Misael Kids</title>
+  <link rel="stylesheet" href="{% static 'css/variables.css' %}">
+  <link rel="stylesheet" href="{% static 'css/themes.css' %}">
+  <script src="{% static 'js/tema.js' %}"></script>
+  <link rel="stylesheet" href="{% static 'css/base.css' %}">
+  <style>
+    .caja-descarga { max-width:640px; }
+    .lista-contenido { margin:var(--gap-sm) 0 var(--gap-md) 1.2rem;font-size:var(--text-sm);line-height:1.7; }
+    .fila-clave { display:flex;gap:var(--gap-sm);align-items:flex-end;flex-wrap:wrap; }
+    .fila-clave .form-grupo { margin:0;flex:1;min-width:220px; }
+    .ok { color:var(--verde-d);font-weight:800; } .mal { color:var(--coral-d);font-weight:800; }
+  </style>
+</head>
+<body>
+<div class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+
+  <main class="main-content">
+    <header class="topbar">
+      <h1 class="topbar-titulo">💾 Respaldo de la base de datos</h1>
+    </header>
+
+    <div class="pagina">
+      <div class="card mb-lg caja-descarga">
+        <div class="card-header"><h3 class="card-titulo">Descargar una copia a tu equipo</h3></div>
+        <p style="font-size:var(--text-sm)">Se descarga un archivo <strong>.zip</strong> con:</p>
+        <ul class="lista-contenido">
+          <li><strong>base_de_datos.json</strong>: todo el sistema, para poder restaurarlo.</li>
+          <li><strong>csv/</strong>: una hoja por tabla para abrir en Excel (sin contraseñas).</li>
+          <li><strong>LEEME.txt</strong>: cuántos registros hay de cada cosa y cómo restaurar.</li>
+        </ul>
+        <div class="alerta alerta-info mb-md" style="display:block">
+          ⚠️ El archivo tiene datos personales de niños, familias y personal. Guárdalo en un lugar privado
+          y no lo envíes por WhatsApp ni correo. <strong>No incluye las fotos ni los documentos subidos</strong>
+          (están en Cloudinary). Cada descarga queda registrada con tu nombre.
+        </div>
+        <div class="fila-clave">
+          <div class="form-grupo">
+            <label class="form-label" for="clave">Confirma con tu contraseña</label>
+            <input type="password" id="clave" class="form-input" autocomplete="current-password" placeholder="Tu contraseña">
+          </div>
+          <button class="btn btn-primary" id="btn-descargar" onclick="descargarRespaldo()">⬇️ Descargar copia</button>
+        </div>
+        <p id="estado" style="margin-top:var(--gap-sm);font-size:var(--text-sm);font-weight:700"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-titulo">Últimas descargas</h3></div>
+        <div class="tabla-wrap">
+          <table>
+            <thead><tr><th>Fecha</th><th>Quién</th><th>Desde (IP)</th><th>Registros</th><th>Tamaño</th><th>Resultado</th></tr></thead>
+            <tbody id="tbody-hist"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="{% static 'js/api.js' %}"></script>
+<script src="{% static 'js/components.js' %}"></script>
+<script>
+initPanel('respaldo', ['admin']);
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mb = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+
+async function cargarHistorial() {
+  const tbody = document.getElementById('tbody-hist');
+  try {
+    const lista = await API.get('/respaldo/historial/');
+    tbody.innerHTML = lista.length ? lista.map(r => `<tr>
+      <td>${esc(new Date(r.fecha).toLocaleString('es-BO'))}</td><td>${esc(r.usuario)}</td><td>${esc(r.ip || '—')}</td>
+      <td>${r.exitoso ? r.registros.toLocaleString('es-BO') : '—'}</td><td>${r.exitoso ? mb(r.bytes) : '—'}</td>
+      <td>${r.exitoso ? '<span class="ok">Descargada</span>' : `<span class="mal">${esc(r.detalle || 'Fallida')}</span>`}</td></tr>`).join('')
+      : '<tr><td colspan="6" style="text-align:center;padding:1.5rem;color:var(--texto-suave)">Aún no se ha descargado ninguna copia.</td></tr>';
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="mal">No se pudo cargar el historial: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+async function descargarRespaldo() {
+  const clave = document.getElementById('clave'), btn = document.getElementById('btn-descargar'), est = document.getElementById('estado');
+  if (!clave.value) { UI.toast('Escribe tu contraseña para confirmar.', 'warn'); clave.focus(); return; }
+  btn.disabled = true; est.className = ''; est.textContent = 'Preparando la copia… puede tardar un momento, no cierres esta página.';
+  const pedir = () => fetch(`${API_BASE}/respaldo/descargar/`, {
+    method: 'POST', headers: { Authorization: `Bearer ${Auth.getToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: clave.value }) });
+  try {
+    let res = await pedir();
+    if (res.status === 401 && await Auth.refrescarToken()) res = await pedir();
+    if (!res.ok) {
+      let msg = res.status === 429 ? 'Demasiadas descargas seguidas. Espera un rato e intenta de nuevo.' : `Error ${res.status}`;
+      try { const e = await res.json(); msg = Object.values(e).flat().join(' ') || msg; } catch {}
+      throw new Error(msg);
+    }
+    const nombre = (/filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'respaldo_misael_kids.zip';
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement('a'), { href: url, download: nombre });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+    clave.value = ''; est.className = 'ok'; est.textContent = `✅ Copia descargada: ${nombre}`;
+    UI.toast('✅ Copia descargada. Guárdala en un lugar privado.', 'exito', 6000);
+  } catch (err) {
+    est.className = 'mal'; est.textContent = err.message; UI.toast(err.message, 'error', 6000);
+  }
+  btn.disabled = false; cargarHistorial();
+}
+document.getElementById('clave').addEventListener('keydown', e => { if (e.key === 'Enter') descargarRespaldo(); });
+cargarHistorial();
+</script>
+</body>
+</html>

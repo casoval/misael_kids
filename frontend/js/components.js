@@ -300,6 +300,7 @@ function renderSidebar(paginaActiva) {
   }
   // Enlace al admin Django solo para superusuarios (rol admin)
   if (usr.rol === 'admin') {
+    items.push({ href: '/panel/respaldo/', icon: '💾', label: 'Respaldo' });
     items.push({ href: '/admin/', icon: '⚙️', label: 'Admin Django', externo: true });
   }
 

@@ -56,6 +56,7 @@ LOCAL_APPS = [
     'evaluacion',     # Hitos y evaluación del desarrollo
     'misael_link',    # Conexión con Centro Misael
     'reportes',       # Reportes y exportaciones
+    'respaldo',       # Descarga de una copia de la base de datos (solo admin)
 ]
 
 INSTALLED_APPS = DJANGO_APPS + CLOUDINARY_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -194,6 +195,7 @@ REST_FRAMEWORK = {
     # bien X-Forwarded-For. Ajustable con LOGIN_THROTTLE_RATE (ej. '30/min').
     'DEFAULT_THROTTLE_RATES': {
         'login': env('LOGIN_THROTTLE_RATE', default='15/min'),
+        'respaldo': env('RESPALDO_THROTTLE_RATE', default='5/hour'),
     },
     'DEFAULT_PAGINATION_CLASS': 'core.pagination.PaginacionEstandar',
     'PAGE_SIZE': 25,

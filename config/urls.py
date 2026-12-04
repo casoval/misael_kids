@@ -28,6 +28,7 @@ urlpatterns = [
     path('api/evaluacion/',    include('evaluacion.urls')),
     path('api/misael-link/',   include('misael_link.urls')),
     path('api/reportes/',      include('reportes.urls')),
+    path('api/respaldo/',      include('respaldo.urls')),
 
     # ── Páginas del frontend (panel interno) ───────────────────────
     path('panel/dashboard/',    TemplateView.as_view(template_name='pages/panel/dashboard.html'),    name='panel-dashboard'),
@@ -44,6 +45,7 @@ urlpatterns = [
     path('panel/sucursales/',   TemplateView.as_view(template_name='pages/panel/sucursales.html'),   name='panel-sucursales'),
     path('panel/turnos/',       TemplateView.as_view(template_name='pages/panel/turnos.html'),       name='panel-turnos'),
     path('panel/reportes/',     TemplateView.as_view(template_name='pages/panel/reportes.html'),     name='panel-reportes'),
+    path('panel/respaldo/',     TemplateView.as_view(template_name='pages/panel/respaldo.html'),     name='panel-respaldo'),
 
 
     # ── Páginas adicionales del frontend ──────────────────────────────────────
