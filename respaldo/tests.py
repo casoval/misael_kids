@@ -11,6 +11,8 @@ from rest_framework.test import APIClient
 
 from accounts.models import Usuario
 from core.models import Sucursal
+from inscripciones.models import Pago
+from reportes.tests_cierre_pdf import CajaBase
 from ninos.models import Nino
 
 from .models import RegistroRespaldo
@@ -131,3 +133,25 @@ class RespaldoTests(TestCase):
         b''.join(r.streaming_content)
         r.close()
         self.assertEqual(set(glob.glob('/tmp/respaldo_*')), antes)
+
+
+class RespaldoUsuariosSinEmailTests(CajaBase):
+    """Regresión: usuarios que entran con nombre de usuario (sin email) no deben perder sus relaciones."""
+
+    def test_restaurar_conserva_quien_registro_cada_pago(self):
+        recep = Usuario.objects.create_user(username='Erika@2026', password=CLAVE, nombres='Erika', apellidos='R',
+                                            rol=Usuario.ROL_EDUCADORA)
+        self.assertIsNone(recep.email)
+        p = self.pago(self.insc1, 40, 'efectivo', usuario=recep)
+        admin = Usuario.objects.create_user(email='a@x.test', password=CLAVE, nombres='A', apellidos='A', rol=Usuario.ROL_ADMIN)
+        c = APIClient()
+        c.force_authenticate(admin)
+        z = zipfile.ZipFile(io.BytesIO(b''.join(c.post(URL, {'password': CLAVE}, format='json').streaming_content)))
+        datos = z.read('base_de_datos.json').decode()
+        self.assertNotIn('[\n  null\n ]', datos)
+        ruta = '/tmp/_restaurar_sin_email.json'
+        with open(ruta, 'w', encoding='utf-8') as fh:
+            fh.write(datos)
+        Pago.objects.all().delete()
+        call_command('loaddata', ruta, verbosity=0)
+        self.assertEqual(Pago.objects.get(id=p.id).registrado_por_id, recep.id)

@@ -83,7 +83,7 @@ class CobrosDetalleTests(DetalleReportesBase):
         d = services.detalle_cobros(f)
         x1 = next(x for x in d['filas'] if x['cobro'].id == c1.id)
         self.assertEqual((x1['pagado'], x1['saldo'], x1['atraso']), (D(200), D(450), 45))
-        self.assertEqual(dict((k, v['saldo']) for k, v in d['por_tramo']), {'31 a 60 días': D(450)})
+        self.assertEqual(dict((k, v['saldo']) for k, v in d['por_tramo']), {'31 a 60 días de atraso': D(450)})
         self.assertEqual(d['totales']['emitido'], D(1300))
         self.assertEqual(d['totales']['pagado'], D(850))
         self.assertEqual({k: v['pagado'] for k, v in d['por_metodo']}, {'QR': D(200), 'Efectivo': D(650)})
@@ -110,7 +110,7 @@ class DeudasNinosInventarioTests(DetalleReportesBase):
         self.assertEqual(x['atraso'], 20)
         self.assertEqual(x['pendientes'][0]['saldo'], D(650))
         self.assertEqual(x['contactos'][0]['telefono'], '70000000')
-        self.assertTrue(any(k == '1 a 30 días' for k, _ in d['por_tramo']))
+        self.assertTrue(any(k == '1 a 30 días de atraso' for k, _ in d['por_tramo']))
         self.pdf('deudas')
         cab = self.csv('deudas')[0]
         self.assertIn('Contactos (nombre · parentesco · teléfono)', cab)

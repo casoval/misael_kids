@@ -282,7 +282,7 @@
           <div class="stat-icon amarillo">💰</div>
           <div class="stat-info">
             <div class="valor" id="stat-cobros">—</div>
-            <div class="etiqueta">Cobros pendientes</div>
+            <div class="etiqueta" id="etq-cobros" data-ayuda="ya_se_debe" title="Cobros de ciclos que ya empezaron y siguen sin pagar. No cuenta las mensualidades emitidas por adelantado.">Cobros que ya se deben</div>
           </div>
         </div>
         <div class="stat-card">
@@ -419,7 +419,7 @@ async function cargarStats() {
     const [ninos, asistHoy, cobros, stockAlertas] = await Promise.all([
       API.get('/ninos/ninos/?activo=true&limit=1'),
       API.get('/asistencia/asistencia/hoy/'),
-      verCobros ? API.get('/inscripciones/cobros/?estado=pendiente&limit=1') : Promise.resolve({ count: null }),
+      verCobros ? API.get('/inscripciones/cobros/resumen/').then(r => ({ count: r.iniciado.cantidad, futuro: r.futuro.cantidad })) : Promise.resolve({ count: null }),
       API.get('/inventario/items/alertas-stock/'),
     ]);
 
@@ -429,7 +429,10 @@ async function cargarStats() {
     document.getElementById('stat-ninos').textContent     = ninos.count ?? '—';
     document.getElementById('stat-presentes').textContent = presentes;
     document.getElementById('stat-ausentes').textContent  = ausentes;
-    if (verCobros) document.getElementById('stat-cobros').textContent = cobros.count ?? '—';
+    if (verCobros) {
+      document.getElementById('stat-cobros').textContent = cobros.count ?? '—';
+      if (cobros.futuro) document.getElementById('etq-cobros').title += ` Además hay ${cobros.futuro} cobro(s) por adelantado.`;
+    }
     document.getElementById('stat-stock').textContent     = stockAlertas.length ?? 0;
 
     // Badge en sidebar

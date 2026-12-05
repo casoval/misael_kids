@@ -84,6 +84,7 @@
     <header class="topbar">
       <h1 class="topbar-titulo">💰 Cobros</h1>
       <div class="topbar-acciones">
+        <button class="btn btn-outline btn-glosario" onclick="Ayuda.glosario()" title="Explica cada cifra de dinero">ℹ️ ¿Qué significa cada cifra?</button>
         <button class="btn btn-amarillo" onclick="UI.abrirModal('modal-generar-masivo')">
           ⚡ Generar mensualidades
         </button>
@@ -98,25 +99,33 @@
       <!-- Stats de cobros -->
       <div class="grid-4 mb-lg" id="stats-cobros">
         <div class="cobro-stat">
-          <div class="etiqueta">💰 Total pendiente</div>
+          <div class="etiqueta" data-ayuda="por_cobrar_total">💰 Por cobrar (todo lo emitido)</div>
           <div class="monto" id="stat-monto-pendiente">Bs. —</div>
           <div class="cantidad" id="stat-cant-pendiente">— cobros</div>
+          <div class="cantidad" id="stat-desglose-pendiente" style="margin-top:2px"></div>
         </div>
         <div class="cobro-stat" style="border-color:var(--coral)">
-          <div class="etiqueta">🔴 Vencidos</div>
+          <div class="etiqueta" data-ayuda="vencido">🔴 Vencidos (fecha pasada)</div>
           <div class="monto" id="stat-monto-vencido" style="color:var(--coral-d)">Bs. —</div>
           <div class="cantidad" id="stat-cant-vencido">— cobros</div>
         </div>
         <div class="cobro-stat" style="border-color:var(--verde)">
-          <div class="etiqueta">✅ Cobrado este mes</div>
+          <div class="etiqueta" data-ayuda="cobrado_mes">✅ Cobrado este mes</div>
           <div class="monto" id="stat-monto-pagado" style="color:var(--verde-d)">Bs. —</div>
           <div class="cantidad" id="stat-cant-pagado">— pagos</div>
         </div>
         <div class="cobro-stat" style="border-color:var(--turquesa)">
-          <div class="etiqueta">📅 Período actual</div>
+          <div class="etiqueta" data-ayuda="periodo_actual">📅 Período actual</div>
           <div class="monto" id="stat-periodo" style="font-size:var(--text-xl)">—</div>
           <div class="cantidad">Mes en curso</div>
         </div>
+      </div>
+
+      <div class="alerta alerta-info mb-lg" style="display:block">
+        ℹ️ <strong>Por cobrar</strong> suma todo lo emitido, incluidas las mensualidades que el sistema ya dejó creadas para meses
+        que todavía no empiezan. Lo que las familias <strong>realmente deben hoy</strong> es solo la parte de ciclos que ya empezaron
+        (se cobra por adelantado); la lista de niños con deuda está en <a href="/panel/reportes/">Reportes</a>.
+        <em>Vencido</em> es todavía menor: una mensualidad vence recién cuando termina su ciclo.
       </div>
 
       <!-- Pestañas: cobros programados vs. movimiento real de caja -->
@@ -181,10 +190,10 @@
                 <th>Niño/a</th>
                 <th>Tipo</th>
                 <th>Período</th>
-                <th>Monto</th>
-                <th>Vencimiento</th>
-                <th>Estado</th>
-                <th>Método pago</th>
+                <th data-ayuda="monto_cobro">Monto</th>
+                <th data-ayuda="vencimiento">Vencimiento</th>
+                <th data-ayuda="estado_cobro">Estado</th>
+                <th data-ayuda="metodo_pago">Método pago</th>
                 <th>Acciones</th>
               </tr>
             </thead>
@@ -244,17 +253,17 @@
 
       <div class="grid-3 mb-lg" id="mov-totales">
         <div class="cobro-stat" style="border-color:var(--verde)">
-          <div class="etiqueta">💵 Ingresos (pagos)</div>
+          <div class="etiqueta" data-ayuda="mov_ingresos">💵 Ingresos (pagos)</div>
           <div class="monto" id="mov-tot-ingresos" style="color:var(--verde-d)">Bs. —</div>
           <div class="cantidad" id="mov-tot-cant-pagos">— pagos</div>
         </div>
         <div class="cobro-stat" style="border-color:var(--coral)">
-          <div class="etiqueta">↩️ Devoluciones</div>
+          <div class="etiqueta" data-ayuda="devoluciones">↩️ Devoluciones</div>
           <div class="monto" id="mov-tot-devoluciones" style="color:var(--coral-d)">Bs. —</div>
           <div class="cantidad" id="mov-tot-cant-devs">— devoluciones</div>
         </div>
         <div class="cobro-stat" style="border-color:var(--turquesa)">
-          <div class="etiqueta">🧮 Neto en caja</div>
+          <div class="etiqueta" data-ayuda="mov_neto">🧮 Neto en caja</div>
           <div class="monto" id="mov-tot-neto">Bs. —</div>
           <div class="cantidad">En el rango filtrado</div>
         </div>
@@ -456,11 +465,11 @@
         <input type="text" id="cm-periodo" class="form-input" placeholder="Ej: Paseo al zoológico">
       </div>
       <div class="form-grupo">
-        <label class="form-label">Monto base *</label>
+        <label class="form-label" data-ayuda="monto_base">Monto base *</label>
         <input type="number" id="cm-monto-base" class="form-input" placeholder="0.00" step="0.01">
       </div>
       <div class="form-grupo">
-        <label class="form-label">Monto final *</label>
+        <label class="form-label" data-ayuda="monto_final">Monto final *</label>
         <input type="number" id="cm-monto-final" class="form-input" placeholder="0.00" step="0.01">
       </div>
       <div class="form-grupo" style="grid-column:1/-1">
@@ -591,6 +600,9 @@ async function cargarStats() {
 
     document.getElementById('stat-monto-pendiente').textContent = UI.moneda(r.pendiente.monto);
     document.getElementById('stat-cant-pendiente').textContent  = `${r.pendiente.cantidad} cobros`;
+    document.getElementById('stat-desglose-pendiente').innerHTML =
+      `<b style="color:var(--coral-d)">${UI.moneda(r.iniciado.monto)}</b> ya se debe · ` +
+      `<b style="color:var(--turquesa-d)">${UI.moneda(r.futuro.monto)}</b> por adelantado (meses que aún no empiezan, no es deuda)`;
     document.getElementById('stat-monto-vencido').textContent   = UI.moneda(r.vencido.monto);
     document.getElementById('stat-cant-vencido').textContent    = `${r.vencido.cantidad} cobros`;
     // El monto grande de la tarjeta es lo neto en caja este mes (pagado -

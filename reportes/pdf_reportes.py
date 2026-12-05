@@ -315,6 +315,33 @@ def _fecha_hora(dt):
 # ══════════════════════════════════════════════════════════════════
 #  1. INFORME ECONÓMICO
 # ══════════════════════════════════════════════════════════════════
+_SIT_CORTA = {'pagado': 'Pagado', 'vencido': 'Vencido', 'debe': 'Se debe', 'futuro': 'Adelantado'}
+
+
+def _seccion_cartera(r, cartera, titulo='Qué se debe hoy y qué es por adelantado', con_glosario=True):
+    """Explica por qué 'Por cobrar' y 'Niños con deuda' son cifras distintas (mismo texto en todos los informes)."""
+    t, y, fu, v, d = cartera['total'], cartera['ya_se_debe'], cartera['futuro'], cartera['vencido'], cartera['deuda']
+    r.seccion(titulo, 'Foto del día de hoy, de todos los meses (no depende del período elegido).')
+    r.tabla(['Concepto', 'Cobros', 'Bs.', 'Qué significa'], [
+        ['Por cobrar en total', str(t['cantidad']), num(t['monto']),
+         'Todo cobro abierto con saldo. Es mayor que la deuda real porque incluye mensualidades por adelantado.'],
+        ['   Ya se debe (ciclos que ya empezaron)', str(y['cantidad']), num(y['monto']),
+         'Lo que ya deberían haber pagado: el jardín cobra por adelantado.'],
+        ['   Por adelantado (ciclos futuros)', str(fu['cantidad']), num(fu['monto']),
+         'Mensualidades ya creadas para meses que todavía no empiezan. NO es deuda aún.'],
+        ['DEBE HOY (niños con deuda)', f"{d['cantidad']} niño(s)", num(d['monto']),
+         'Lo que deben las familias hoy. Es la cifra para salir a cobrar.'],
+        ['Vencido (fecha ya pasada)', str(v['cantidad']), num(v['monto']),
+         'Solo lo que ya pasó su fecha de vencimiento; una mensualidad vence al terminar su ciclo.'],
+    ], [3.8, 1.5, 1.6, 7.2], derecha={1, 2},
+        resaltar=lambda i, fila: COLOR_CORAL_CLARO if fila[0].startswith('DEBE HOY') else None)
+    for linea in cartera['explicacion']:
+        r.nota(linea.strip())
+    if con_glosario:
+        r.seccion('Cómo leer estas cifras')
+        r.tabla(['Término', 'Qué significa'], [[t_, d_] for t_, d_ in cartera['glosario']], [3.6, 10.5])
+
+
 def _txt_pagos(c):
     """'12/07 Efectivo rec. 34 Bs. 200,00 · 20/07 QR rec. 41 Bs. 450,00' (los de otro período con *)."""
     nombres = dict(METODOS)
@@ -334,27 +361,29 @@ def _detalle_economico_pdf(r, det, f):
     t = det['totales']
     r.seccion('Resumen por sucursal y sala',
               'Emitido y condonado: cobros emitidos en el período. Recibido: dinero que entró a caja en el período, neto de '
-              'devoluciones. Falta cobrar: saldo de los cobros listados. Debe hoy: deuda actual del niño (cobro por adelantado).')
+              'devoluciones. Falta cobrar: saldo de los cobros listados; de eso, "Por adelantado" son mensualidades de ciclos '
+              'que aún no empiezan (no se deben todavía). Debe hoy: lo que ya se debe según el cobro por adelantado del jardín.')
     filas = []
     for s in det['sucursales']:
         for sa in s['salas']:
             x = sa['totales']
             filas.append([s['nombre'], sa['nombre'], str(x['ninos']), num(x['emitido']), num(x['condonado']),
-                          num(x['neto']), num(x['saldo']), num(x['deuda_hoy'])])
+                          num(x['neto']), num(x['saldo']), num(x['futuro']), num(x['deuda_hoy'])])
         if len(s['salas']) > 1:
             x = s['totales']
             filas.append([s['nombre'], 'Subtotal sucursal', str(x['ninos']), num(x['emitido']), num(x['condonado']),
-                          num(x['neto']), num(x['saldo']), num(x['deuda_hoy'])])
-    r.tabla(['Sucursal', 'Sala', 'Niños', 'Emitido', 'Condonado', 'Recibido (neto)', 'Falta cobrar', 'Debe hoy'], filas,
-            [2.6, 2.6, 1, 1.5, 1.5, 1.7, 1.5, 1.5], derecha={2, 3, 4, 5, 6, 7},
+                          num(x['neto']), num(x['saldo']), num(x['futuro']), num(x['deuda_hoy'])])
+    r.tabla(['Sucursal', 'Sala', 'Niños', 'Emitido', 'Condonado', 'Recibido (neto)', 'Falta cobrar', 'Por adelantado', 'Debe hoy'], filas,
+            [2.4, 2.4, 0.9, 1.4, 1.4, 1.6, 1.4, 1.6, 1.4], derecha={2, 3, 4, 5, 6, 7, 8},
             resaltar=lambda i, fila: COLOR_GRIS_CLARO if fila[1] == 'Subtotal sucursal' else None,
             total=['TOTAL', '', str(t['ninos']), num(t['emitido']), num(t['condonado']), num(t['neto']),
-                   num(t['saldo']), num(t['deuda_hoy'])],
+                   num(t['saldo']), num(t['futuro']), num(t['deuda_hoy'])],
             vacio='No hubo movimiento económico en este período.')
 
     r.seccion('Detalle por niño',
               'Cada cobro del niño (mensualidad, días, extras) con lo emitido, quién y cómo pagó, y lo que falta. '
-              '* = pago hecho fuera del período elegido (p. ej. de una mensualidad de otro mes).')
+              '* = pago hecho fuera del período elegido (p. ej. de una mensualidad de otro mes). Estado: Pagado · '
+              'Se debe (ciclo ya iniciado) · Vencido (fecha pasada) · Adelantado (ciclo futuro, azul claro: aún NO se debe).')
     usados = 0
     for s in det['sucursales']:
         for sa in s['salas']:
@@ -366,7 +395,7 @@ def _detalle_economico_pdf(r, det, f):
                 primero = True
                 for c in n['cobros']:
                     filas.append([n['nino'] if primero else '', c['concepto'], num(c['monto']), num(c['condonado']),
-                                  num(c['pagado']), _txt_pagos(c), num(c['saldo']), c['estado']])
+                                  num(c['pagado']), _txt_pagos(c), num(c['saldo']), _SIT_CORTA[c['situacion']]])
                     primero = False
                 for a in n['abonos']:
                     filas.append([n['nino'] if primero else '', 'Abono a cuenta (por día)', '', '', num(a['monto']),
@@ -382,17 +411,20 @@ def _detalle_economico_pdf(r, det, f):
                     filas.append([n['nino'], 'Sin movimiento en el período', '', '', '', '', '', ''])
                 debe = f"DEBE HOY Bs. {num(n['deuda_hoy'])}" if n['deuda_hoy'] > 0 else 'Sin deuda hoy'
                 tutor = f" · Tutor: {n['tutor']}" + (f' ({n['telefono']})' if n['telefono'] else '') if n['tutor'] and n['deuda_hoy'] > 0 else ''
+                adel = f" · Por adelantado Bs. {num(x['futuro'])} (no es deuda)" if x['futuro'] > 0 else ''
                 filas.append(['', f"Total de {n['nino']} · recibido Bs. {num(x['neto'])}", num(x['emitido']), num(x['condonado']),
-                              '', f'{debe}{tutor}', num(x['saldo']), ''])
+                              '', f'{debe}{adel}{tutor}', num(x['saldo']), ''])
             usados += len(filas)
             r.historia.append(Paragraph(
                 f"<b>{_esc(s['nombre'])} · {_esc(sa['nombre'])}</b> — {sa['totales']['ninos']} niño(s)", ST_CELDA))
             r.tabla(['Niño', 'Concepto', 'Monto', 'Condon.', 'Pagado', 'Pagos (fecha · método · recibo · monto [cobró])', 'Falta', 'Estado'],
                     filas, [2.4, 3.2, 1.1, 1.1, 1.1, 5, 1.1, 1.3], derecha={2, 3, 4, 6},
                     resaltar=lambda i, fila: (COLOR_GRIS_CLARO if fila[1].startswith('Total de ')
-                                              else COLOR_CORAL_CLARO if fila[7] == 'Vencido' else None),
+                                              else COLOR_CORAL_CLARO if fila[7] == 'Vencido'
+                                              else COLOR_TURQUESA_CLARO if fila[7] == 'Adelantado' else None),
                     total=['TOTAL SALA', '', num(sa['totales']['emitido']), num(sa['totales']['condonado']), '',
-                           f"Recibido neto Bs. {num(sa['totales']['neto'])} · Debe hoy Bs. {num(sa['totales']['deuda_hoy'])}",
+                           f"Recibido neto Bs. {num(sa['totales']['neto'])} · DEBE HOY Bs. {num(sa['totales']['deuda_hoy'])}"
+                           f" · Por adelantado Bs. {num(sa['totales']['futuro'])}",
                            num(sa['totales']['saldo']), ''])
     if usados >= MAX_FILAS_DETALLE:
         r.nota(f'Por tamaño se cortó el detalle en unas {MAX_FILAS_DETALLE} filas; acorta el período o filtra por sala. '
@@ -416,8 +448,9 @@ def informe_economico(f, usuario):
         ('Dinero que entró (neto)', bs(cm['neto']), f"{cm['cantidad_pagos']} cobro(s) · {cm['cantidad_devoluciones']} devolución(es)",
          COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
         ('Cobros emitidos', bs(cobros['emitido']), f"{cobros['cantidad']} cobro(s) en el período", COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO),
-        ('Falta cobrar de lo emitido', bs(cobros['saldo']), f"{pct(cobros['porcentaje_cobrado'])} ya cobrado", COLOR_NARANJA, COLOR_AMARILLO_CLARO),
-        ('Niños con deuda hoy', bs(deudas['monto']), f"{deudas['cantidad']} niño(s) no están al día", COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Falta cobrar de lo emitido', bs(cobros['saldo']), f"{pct(cobros['porcentaje_cobrado'])} ya cobrado · incluye adelantados", COLOR_NARANJA, COLOR_AMARILLO_CLARO),
+        ('DEBE HOY', bs(deudas['monto']), f"{deudas['cantidad']} niño(s) no están al día", COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Emitido por adelantado', bs(caja['futuro']['monto']), f"{caja['futuro']['cantidad']} cobro(s) de ciclos futuros · NO es deuda", COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
     ])
 
     r.seccion('Dinero recibido por método de pago',
@@ -450,11 +483,7 @@ def informe_economico(f, usuario):
              ['Condonado', num(cobros['condonado'])], ['Falta cobrar', num(cobros['saldo'])]]
     r.tabla(['Resumen', 'Bs.'], filas, [5, 2], derecha={1})
 
-    r.seccion('Cartera de hoy', 'Foto del día de hoy, de todos los meses (no depende del período elegido).')
-    filas = [['Cobros abiertos por cobrar', str(caja['pendiente']['cantidad']), num(caja['pendiente']['monto'])],
-             ['De ese total, ya vencidos', str(caja['vencido']['cantidad']), num(caja['vencido']['monto'])],
-             ['Niños que no están al día (por adelantado)', str(deudas['cantidad']), num(deudas['monto'])]]
-    r.tabla(['Concepto', 'Cantidad', 'Bs.'], filas, [5, 1.5, 2], derecha={1, 2})
+    _seccion_cartera(r, services.armar_cartera(caja, deudas))
 
     _detalle_economico_pdf(r, det, f)
     return r.construir(f'Informe económico · {f.etiqueta}'), f'informe_economico_{f.sufijo}.pdf', cobros['cantidad']
@@ -649,7 +678,8 @@ def informe_cobros(f, usuario):
     filas_d = d['filas']
     recortado = len(filas_d) > MAX_FILAS_DETALLE
     t = d['totales']
-    vencido = sum((v['saldo'] for k, v in d['por_tramo'] if k != 'Al día (no vencido)'), CERO)
+    vencido = sum((v['saldo'] for k, v in d['por_tramo'] if 'de atraso' in k), CERO)
+    ya_se_debe = t['saldo'] - t['futuro']
 
     r = Informe('Cobros', '', COLOR_NARANJA, COLOR_AMARILLO_CLARO, usuario, horizontal=True, nombre_sucursal=_sucursal(f))
     pares = _filtros_base(f, con_sala=True)
@@ -663,9 +693,11 @@ def informe_cobros(f, usuario):
         ('Cobros', str(len(filas_d)), 'en la lista', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
         ('Emitido', bs(t['emitido']), 'sin anulados', COLOR_TURQUESA_OSCURO, COLOR_TURQUESA_CLARO),
         ('Cobrado', bs(t['pagado']), 'neto de devoluciones', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
-        ('Falta cobrar', bs(t['saldo']), 'saldo pendiente', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Falta cobrar', bs(t['saldo']), 'saldo total de esta lista', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
+        ('   de eso, ya se debe', bs(ya_se_debe), 'ciclos que ya empezaron', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('   de eso, por adelantado', bs(t['futuro']), 'ciclos futuros · NO es deuda aún', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
+        ('Ya vencido', bs(vencido), 'fecha de vencimiento pasada', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
         ('Condonado', bs(t['condonado']), 'perdonado a las familias', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
-        ('Ya vencido', bs(vencido), 'saldo con fecha de vencimiento pasada', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
         ('% cobrado', pct(round(t['pagado'] * 100 / t['emitido'], 1) if t['emitido'] else None), 'de lo emitido', COLOR_VERDE_OSCURO, COLOR_VERDE_CLARO),
     ])
 
@@ -678,7 +710,8 @@ def informe_cobros(f, usuario):
             [[k, str(v['cobros']), num(v['emitido']), num(v['pagado']), num(v['saldo'])] for k, v in d['por_estado']],
             [3, 1, 1.5, 1.5, 1.5], derecha={1, 2, 3, 4})
     if d['por_tramo']:
-        r.seccion('Antigüedad del saldo pendiente', 'Días desde que venció cada cobro que aún tiene saldo.')
+        r.seccion('Antigüedad del saldo pendiente', 'Días de atraso desde el vencimiento. "Ya se debe, aún no vence" es un ciclo en curso '
+              'sin pagar; "Por adelantado" es un ciclo que todavía no empieza y por eso NO cuenta como deuda.')
         r.tabla(['Tramo', 'Cobros con saldo', 'Falta cobrar'], [[k, str(v['cobros']), num(v['saldo'])] for k, v in d['por_tramo']],
                 [3, 1.5, 1.5], derecha={1, 2})
     if d['por_metodo']:
@@ -686,7 +719,8 @@ def informe_cobros(f, usuario):
         r.tabla(['Método', 'Pagos', 'Monto'], [[k, str(v['cobros']), num(v['pagado'])] for k, v in d['por_metodo']],
                 [3, 1.5, 1.5], derecha={1, 2})
 
-    r.seccion('Lista de cobros con sus pagos', 'Rojo claro: cobro vencido con saldo. Gris: anulado.')
+    r.seccion('Lista de cobros con sus pagos', 'Situación: Pagado · Se debe (ciclo iniciado) · Vencido · Adelantado (ciclo futuro, '
+              'azul claro: aún NO se debe). Rojo claro: vencido con saldo. Gris: anulado.')
     filas = []
     visibles = filas_d[:MAX_FILAS_DETALLE]
     for x in visibles:
@@ -694,16 +728,24 @@ def informe_cobros(f, usuario):
         filas.append([c.fecha_emision.strftime('%d/%m/%y'), x['nino'], f"{x['sucursal']} · {x['sala']}", x['concepto'],
                       c.fecha_vencimiento.strftime('%d/%m/%y') if c.fecha_vencimiento else '—', num(c.monto_final),
                       num(c.monto_condonado) if c.monto_condonado else '', num(x['pagado']), num(x['saldo']),
-                      f"{x['atraso']} d" if x['atraso'] else '', _txt_pagos_simple(x['pagos']), c.get_estado_display()])
+                      f"{x['atraso']} d" if x['atraso'] else '', _txt_pagos_simple(x['pagos']),
+                      'Anulado' if x['anulado'] else _SIT_CORTA[x['situacion']]])
     r.tabla(['Emisión', 'Niño', 'Sucursal · Sala', 'Concepto', 'Vence', 'Monto', 'Condon.', 'Pagado', 'Saldo', 'Atraso',
-             'Pagos (fecha · método · recibo · monto)', 'Estado'], filas,
-            [1.6, 2, 1.8, 2.2, 1.6, 1.3, 1.4, 1.3, 1.3, 1.1, 3, 1.4], derecha={5, 6, 7, 8, 9},
+             'Pagos (fecha · método · recibo · monto)', 'Situación'], filas,
+            [1.6, 2, 1.8, 2.2, 1.6, 1.3, 1.4, 1.3, 1.3, 1.1, 3, 1.5], derecha={5, 6, 7, 8, 9},
             resaltar=lambda i, fila: (COLOR_GRIS_CLARO if visibles[i]['anulado']
-                                      else COLOR_CORAL_CLARO if visibles[i]['atraso'] else None),
+                                      else COLOR_CORAL_CLARO if visibles[i]['atraso']
+                                      else COLOR_TURQUESA_CLARO if visibles[i]['situacion'] == 'futuro' else None),
             total=['', '', '', 'TOTALES', '', num(t['emitido']), num(t['condonado']), num(t['pagado']), num(t['saldo']), '', '', ''],
             vacio='No hay cobros con esos filtros.')
     if recortado:
         r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} cobros; los totales de arriba sí incluyen todos. El Excel trae todo.')
+    if d['incongruentes']['cantidad']:
+        r.nota(f"ATENCIÓN: {d['incongruentes']['cantidad']} cobro(s) de esta lista figuran como PAGADOS pero aún tienen saldo por "
+               f"Bs. {num(d['incongruentes']['monto'])}. La pantalla de Cobros no los cuenta como pendientes; conviene revisarlos "
+               '(¿falta un pago, o se cambió el monto después de cobrar?). Se ven en la lista con su saldo.')
+    r.seccion('Cómo leer estas cifras')
+    r.tabla(['Término', 'Qué significa'], [[a, b] for a, b in services.GLOSARIO_COBRANZA], [3.6, 10.5])
     return r.construir(f'Cobros · {f.etiqueta}'), f'cobros_{f.sufijo}.pdf', len(filas_d)
 
 
@@ -721,18 +763,20 @@ def informe_deudas(f, usuario):
         ('Total que deben', bs(d['monto']), 'suma de todas las deudas', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
         ('Deuda promedio', bs(d['monto'] / d['cantidad']) if d['cantidad'] else bs(0), 'por niño', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
         ('Mayor deuda', bs(mayor['debe']) if mayor else bs(0), mayor['nino'] if mayor else 'Nadie debe', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Emitido por adelantado', bs(d['adelantado']), 'de estos niños · NO es deuda aún', COLOR_TEXTO_PRINCIPAL, COLOR_GRIS_CLARO),
     ])
     r.nota('Se cobra por adelantado: en "por día" cuentan los días acordados o asistidos sin pagar; en "mensual", las '
            'mensualidades ya iniciadas sin pagar. También suma lo que quedó debiendo en una inscripción anterior. '
-           'Mientras haya deuda no se puede cambiar de modalidad.')
+           'Mientras haya deuda no se puede cambiar de modalidad. Las mensualidades de meses que todavía no empiezan '
+           'pueden estar ya creadas en el sistema, pero NO se cuentan aquí: se muestran aparte como "por adelantado".')
 
     r.seccion('Deuda por sucursal y sala')
     filas = [[f'{k[0]} · {k[1]}', str(v['ninos']), num(v['debe'])] for k, v in d['por_sala']]
     r.tabla(['Sucursal · Sala', 'Niños', 'Debe (Bs.)'], filas, [5, 1, 1.5], derecha={1, 2},
             total=['TOTAL', str(d['cantidad']), num(d['monto'])], vacio='Todos los niños están al día.')
     if d['por_tramo']:
-        r.seccion('Antigüedad de la deuda', 'Según el cobro más atrasado de cada niño. "Al día (no vencido)": debe por '
-                  'adelantado pero aún no pasó la fecha de vencimiento.')
+        r.seccion('Antigüedad de la deuda', 'Según el cobro más atrasado de cada niño. "Ya se debe, aún no vence": el ciclo '
+                  'ya empezó y no está pagado, pero todavía no llegó la fecha de vencimiento (el fin del ciclo).')
         r.tabla(['Tramo', 'Niños', 'Debe (Bs.)'], [[k, str(v['ninos']), num(v['debe'])] for k, v in d['por_tramo']],
                 [4, 1, 1.5], derecha={1, 2})
 
@@ -749,12 +793,23 @@ def informe_deudas(f, usuario):
         filas.append([x['nino'], f"{x['sucursal']} · {x['sala']}", x['modalidad'], num(x['propia']), num(x['anterior']),
                       num(x['debe']), f"{x['atraso']} d" if x['atraso'] else '', pend or x['detalle'] or '—', contactos])
     visibles = filas_d[:MAX_FILAS_DETALLE]
-    r.tabla(['Niño', 'Sucursal · Sala', 'Modalidad', 'Actual', 'Anterior', 'Debe (Bs.)', 'Atraso', 'Cobros pendientes', 'Contactos'],
-            filas, [2.2, 2, 1.6, 1.1, 1.2, 1.3, 1, 4, 3.3], derecha={3, 4, 5, 6},
+    for fila, x in zip(filas, visibles):
+        fila.insert(7, num(x['adelantado']) if x['adelantado'] else '')
+    r.tabla(['Niño', 'Sucursal · Sala', 'Modalidad', 'Actual', 'Anterior', 'Debe (Bs.)', 'Atraso', 'Adelantado (no es deuda)',
+             'Cobros pendientes', 'Contactos'],
+            filas, [2.1, 1.9, 1.5, 1.1, 1.2, 1.3, 1, 1.5, 3.6, 3], derecha={3, 4, 5, 6, 7},
             resaltar=lambda i, fila: COLOR_CORAL_CLARO if visibles[i]['atraso'] else None,
-            total=['', '', '', '', 'TOTAL', num(d['monto']), '', '', ''], vacio='Todos los niños están al día.')
+            total=['', '', '', '', 'TOTAL', num(d['monto']), '', num(d['adelantado']), '', ''], vacio='Todos los niños están al día.')
     if len(filas_d) > MAX_FILAS_DETALLE:
         r.nota(f'Se muestran los primeros {MAX_FILAS_DETALLE} niños.')
+    if f.sala:
+        r.nota('Este informe está filtrado por sala. Para conciliar con "Por cobrar" de Reportes y Cobros, descárgalo sin filtro de sala.')
+    else:
+        from inscripciones.services import resumen_financiero_rango
+        hoy = date.today()
+        caja = resumen_financiero_rango(hoy, hoy, f.sucursal)
+        _seccion_cartera(r, services.armar_cartera(caja, {'monto': d['monto'], 'cantidad': d['cantidad']}),
+                         titulo='Por qué "Por cobrar" es mayor que esta deuda')
     return r.construir(f'Deudas · {date.today():%d/%m/%Y}'), f'deudas_{date.today():%Y-%m-%d}.pdf', d['cantidad']
 
 
@@ -769,7 +824,7 @@ def informe_ninos(f, usuario):
     r.cifras([
         ('Niños inscritos', str(len(filas_d)), 'inscripciones activas', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
         ('Con alergias o salud', str(d['con_salud']), 'revisar antes de las comidas', COLOR_NARANJA, COLOR_AMARILLO_CLARO),
-        ('Con deuda', str(d['con_deuda']), 'no están al día', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
+        ('Con deuda', str(d['con_deuda']), 'ya deben (no cuenta lo emitido por adelantado)', COLOR_CORAL_OSCURO, COLOR_CORAL_CLARO),
         ('Plan Misael', str(d['con_plan_misael']), 'con plan del Centro Misael', COLOR_VIOLETA_OSCURO, COLOR_VIOLETA_CLARO),
     ])
     r.seccion('Ocupación por sala', 'Niños inscritos frente a la capacidad máxima de cada sala.')
@@ -788,7 +843,8 @@ def informe_ninos(f, usuario):
     if d['sin_tutor']:
         r.nota('ATENCIÓN: sin tutor registrado: ' + ', '.join(x['nino'].nombre_completo for x in d['sin_tutor']))
 
-    r.seccion('Listado completo', 'Amarillo: tiene alergias, condiciones o medicación. Rojo claro: tiene deuda.')
+    r.seccion('Listado completo', 'Amarillo: tiene alergias, condiciones o medicación. Rojo claro: tiene deuda. "Debe" es lo que ya '
+              'corresponde pagar según el cobro por adelantado; las mensualidades de meses futuros no cuentan.')
     filas = []
     for x in filas_d:
         i, n = x['inscripcion'], x['nino']

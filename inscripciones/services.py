@@ -10,7 +10,8 @@ from datetime import date
 from dateutil.relativedelta import relativedelta
 from decimal import Decimal
 from django.db import IntegrityError, transaction, models
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 
 from .models import Cobro, Pago, Devolucion, Inscripcion, AbonoDiario, DiasContratados
 
@@ -1156,7 +1157,13 @@ def resumen_financiero_rango(desde, hasta, sucursal=None):
     - pendiente: saldo por cobrar de todos los cobros abiertos (pendiente,
       parcial o vencido), NO anulados, ya descontando pagos, devoluciones y
       condonado. Incluye a los vencidos. Es la foto de HOY (no depende de fechas).
-    - vencido: la parte de lo pendiente cuyo vencimiento ya pasó.
+    - vencido: la parte de lo pendiente cuyo vencimiento ya pasó. OJO: en una
+      mensualidad el vencimiento es el FIN del ciclo, así que un niño puede deber
+      el mes en curso sin que figure como vencido.
+    - iniciado / futuro: el mismo `pendiente` partido según si el ciclo del cobro
+      YA empezó (se debe, el jardín cobra por adelantado) o todavía NO empieza
+      (mensualidad emitida por adelantado: existe el cobro pero aún no se debe).
+      pendiente = iniciado + futuro.
     - caja_mes: pagos con fecha del período - devoluciones con fecha del período.
     """
     hoy = date.today()
@@ -1175,8 +1182,8 @@ def resumen_financiero_rango(desde, hasta, sucursal=None):
         devs   = devs.filter(Q(cobro__inscripcion__sucursal=sucursal) | Q(inscripcion__sucursal=sucursal))
 
     cero = Decimal('0')
-    pend_monto = venc_monto = cero
-    pend_n = venc_n = 0
+    pend_monto = venc_monto = fut_monto = cero
+    pend_n = venc_n = fut_n = 0
     abiertos = cobros.filter(estado__in=ESTADOS_ABIERTOS).prefetch_related('pagos', 'devoluciones')
     for c in abiertos:
         pagado = sum((p.monto for p in c.pagos.all()), cero) - sum((d.monto for d in c.devoluciones.all()), cero)
@@ -1188,6 +1195,19 @@ def resumen_financiero_rango(desde, hasta, sucursal=None):
         if c.fecha_vencimiento < hoy:
             venc_monto += saldo
             venc_n += 1
+        if c.periodo_inicio and c.periodo_inicio > hoy:
+            fut_monto += saldo
+            fut_n += 1
+
+    # Cobros marcados como PAGADOS que en realidad aún tienen saldo (dato inconsistente: p. ej. se subió el
+    # monto después de cobrar). No entran en `pendiente` (solo cuenta los abiertos): se avisan aparte.
+    pg_sq = Pago.objects.filter(cobro=OuterRef('pk')).values('cobro').annotate(t=Sum('monto')).values('t')
+    dv_sq = Devolucion.objects.filter(cobro=OuterRef('pk')).values('cobro').annotate(t=Sum('monto')).values('t')
+    inc = (cobros.filter(estado=Cobro.ESTADO_PAGADO)
+           .annotate(_pg=Coalesce(Subquery(pg_sq, output_field=DecimalField()), Value(cero, output_field=DecimalField())),
+                     _dv=Coalesce(Subquery(dv_sq, output_field=DecimalField()), Value(cero, output_field=DecimalField())))
+           .annotate(_saldo=F('monto_final') - F('_pg') + F('_dv') - F('monto_condonado'))
+           .filter(_saldo__gt=0).aggregate(m=Sum('_saldo'), n=Count('id')))
 
     p = pagos.aggregate(total=Sum('monto'), n=Count('id'))
     ab = abonos.aggregate(total=Sum('monto'), n=Count('id'))
@@ -1202,6 +1222,9 @@ def resumen_financiero_rango(desde, hasta, sucursal=None):
     return {
         'pendiente': {'monto': pend_monto, 'cantidad': pend_n},
         'vencido':   {'monto': venc_monto, 'cantidad': venc_n},
+        'iniciado':  {'monto': pend_monto - fut_monto, 'cantidad': pend_n - fut_n},
+        'futuro':    {'monto': fut_monto, 'cantidad': fut_n},
+        'incongruentes': {'monto': inc['m'] or cero, 'cantidad': inc['n'] or 0},
         'caja_mes': {
             'ingresos':            total_pagos,
             'cantidad_pagos':      p['n'],

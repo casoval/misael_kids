@@ -101,7 +101,10 @@ def generar_respaldo(usuario):
     try:
         ruta_json = os.path.join(carpeta, 'base_de_datos.json')
         with open(ruta_json, 'w', encoding='utf-8') as fh:
-            call_command('dumpdata', *[], exclude=EXCLUIR, natural_foreign=True, indent=1, stdout=fh, verbosity=0)
+            # Sin claves naturales: Django referencia a los usuarios por su email, y en este sistema
+            # muchos usuarios entran con nombre de usuario y no tienen email (se perdía quién registró cada
+            # pago). Con las llaves primarias (UUID) cada relación se conserva exacta.
+            call_command('dumpdata', exclude=EXCLUIR, indent=1, stdout=fh, verbosity=0)
 
         conteos, csvs = {}, []
         for m in modelos_a_copiar():

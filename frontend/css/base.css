@@ -1192,3 +1192,29 @@ input.flatpickr-input[readonly] { cursor: pointer; }
 :root:not([data-anim="off"]) .modal-overlay.abierto .modal {
   transition: transform .4s var(--ease-rebote);
 }
+
+
+/* ══ Ayuda para cifras de dinero (ⓘ y explicación) ═════════════════ */
+.ayuda-btn {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:1.25rem; height:1.25rem; margin-left:.2rem; padding:0; vertical-align:middle;
+  border:1.5px solid var(--turquesa-d, #0F766E); border-radius:50%;
+  background:var(--blanco, #fff); color:var(--turquesa-d, #0F766E);
+  font:700 .8rem/1 var(--font-body, system-ui); cursor:pointer; flex-shrink:0;
+}
+.ayuda-btn:hover, .ayuda-btn:focus-visible { background:var(--turquesa-d, #0F766E); color:#fff; outline:none; }
+.ayuda-pop {
+  position:fixed; z-index:10000; max-width:min(320px, calc(100vw - 16px));
+  background:var(--blanco, #fff); color:var(--texto, #1E293B);
+  border:2px solid var(--turquesa-d, #0F766E); border-radius:var(--radio-lg, 12px);
+  box-shadow:0 8px 24px rgba(0,0,0,.2); padding:.7rem .9rem;
+  font-size:var(--text-sm, .875rem); line-height:1.45; font-weight:500; text-transform:none; letter-spacing:0;
+}
+.ayuda-pop b { display:block; margin-bottom:.2rem; color:var(--turquesa-d, #0F766E); }
+.ayuda-pop p { margin:0; }
+.glosario-cuerpo { max-height:65vh; overflow:auto; padding-right:.3rem; }
+.glosario-cuerpo h4 { margin:1rem 0 .2rem; color:var(--turquesa-d, #0F766E); font-size:var(--text-sm, .875rem); text-transform:uppercase; letter-spacing:.04em; }
+.glosario-cuerpo dt { font-weight:800; margin-top:.6rem; }
+.glosario-cuerpo dd { margin:.1rem 0 0 0; color:var(--texto-suave, #64748B); font-size:var(--text-sm, .875rem); line-height:1.45; }
+.btn-glosario { white-space:nowrap; }
+@media print { .ayuda-btn, .ayuda-pop, .btn-glosario { display:none !important; } }

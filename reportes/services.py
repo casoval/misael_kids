@@ -320,13 +320,92 @@ def cierre_caja(desde, hasta, sucursal=None, usuario=None, metodo=None, con_deta
 # ══════════════════════════════════════════════════════════════════
 #  DETALLE ECONÓMICO: sucursal > sala > niño > cada cobro con sus pagos
 # ══════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════
+#  CÓMO SE LEEN LAS CIFRAS DE COBRANZA (un solo texto para pantalla, PDF y Excel)
+# ══════════════════════════════════════════════════════════════════
+SIT_PAGADO, SIT_VENCIDO, SIT_DEBE, SIT_FUTURO = 'pagado', 'vencido', 'debe', 'futuro'
+SITUACIONES = {
+    SIT_PAGADO: 'Pagado',
+    SIT_VENCIDO: 'Vencido',
+    SIT_DEBE: 'Ya se debe (ciclo iniciado)',
+    SIT_FUTURO: 'Por adelantado (ciclo futuro)',
+}
+
+GLOSARIO_COBRANZA = [
+    ('Debe hoy',
+     'Lo que las familias YA deberían haber pagado: ciclos que ya empezaron o ya vencieron, porque el jardín cobra por '
+     'adelantado. Es la cifra que importa para salir a cobrar y se cuenta por niño.'),
+    ('Por adelantado (ciclos futuros)',
+     'Mensualidades que el sistema ya dejó creadas para meses que todavía no empiezan. Existen como cobro, pero '
+     'NO se deben aún; por eso no están en "Debe hoy".'),
+    ('Por cobrar en total',
+     'Suma de todo cobro abierto con saldo: lo que ya se debe más lo emitido por adelantado. Siempre es mayor que '
+     'la deuda real; no sirve para medir morosidad.'),
+    ('Vencido',
+     'Cobro cuya fecha de vencimiento ya pasó. En una mensualidad el vencimiento es el FIN del ciclo: un niño puede '
+     'deber el mes que va corriendo sin que aparezca como vencido.'),
+    ('Falta cobrar (en un informe por fechas)',
+     'Lo que falta de los cobros EMITIDOS en esas fechas. Puede incluir mensualidades por adelantado.'),
+]
+
+
+def _bs(x):
+    return f'Bs. {x or CERO:,.2f}'
+
+
+def situacion_cobro(c, saldo, hoy=None):
+    """pagado / vencido / debe (ciclo iniciado) / futuro (ciclo que aún no empieza)."""
+    hoy = hoy or date.today()
+    if saldo <= 0:
+        return SIT_PAGADO
+    if c.fecha_vencimiento and c.fecha_vencimiento < hoy:
+        return SIT_VENCIDO
+    if c.periodo_inicio and c.periodo_inicio > hoy:
+        return SIT_FUTURO
+    return SIT_DEBE
+
+
+def armar_cartera(caja, deudas):
+    """
+    Concilia "Por cobrar" con "Niños con deuda" para que el admin vea por qué son distintos.
+    caja: resumen_financiero(_rango) · deudas: resumen_deudas/listar_deudas.
+    """
+    total, ya, fut, venc = caja['pendiente'], caja['iniciado'], caja['futuro'], caja['vencido']
+    dif = deudas['monto'] - ya['monto']
+    lineas = [
+        f"Por cobrar en total: {_bs(total['monto'])} en {total['cantidad']} cobro(s). Se reparte así:",
+        f"  • Ya se debe (ciclos que ya empezaron): {_bs(ya['monto'])} en {ya['cantidad']} cobro(s).",
+        f"  • Por adelantado (ciclos que todavía no empiezan, aún no se deben): {_bs(fut['monto'])} en {fut['cantidad']} cobro(s).",
+        f"Niños con deuda (lo que debe hoy): {_bs(deudas['monto'])} de {deudas['cantidad']} niño(s).",
+    ]
+    if dif == 0:
+        lineas.append('Coincide con "ya se debe": la deuda real es exactamente lo que ya empezó y no está pagado.')
+    else:
+        lineas.append(
+            f"Difiere de \"ya se debe\" en {_bs(abs(dif))} porque la lista de deudas cuenta por niño activo con la regla de "
+            'cobro por adelantado: incluye días "por día" aún sin cobro emitido y deudas de inscripciones anteriores, '
+            'y deja fuera cobros de inscripciones que ya no están activas.')
+    if venc['cantidad'] or ya['cantidad']:
+        lineas.append(
+            f"Vencido: {_bs(venc['monto'])} ({venc['cantidad']} cobro(s)). Es menor que lo que se debe porque una "
+            'mensualidad solo vence al terminar su ciclo.')
+    inc = caja.get('incongruentes') or {'monto': CERO, 'cantidad': 0}
+    if inc['cantidad']:
+        lineas.append(
+            f"ATENCIÓN: {inc['cantidad']} cobro(s) figuran como PAGADOS pero todavía tienen saldo por {_bs(inc['monto'])}. "
+            'No están en "por cobrar" ni en "debe hoy". Conviene revisarlos (¿falta un pago, o se cambió el monto después de cobrar?).')
+    return {'total': total, 'ya_se_debe': ya, 'futuro': fut, 'vencido': venc, 'incongruentes': inc,
+            'deuda': {'monto': deudas['monto'], 'cantidad': deudas['cantidad']}, 'diferencia': dif,
+            'explicacion': lineas, 'glosario': GLOSARIO_COBRANZA}
+
+
 def _totales_vacios():
     return {'cobros': 0, 'emitido': CERO, 'condonado': CERO, 'ingresos': CERO, 'devoluciones': CERO,
-            'neto': CERO, 'saldo': CERO, 'deuda_hoy': CERO, 'ninos': 0}
+            'neto': CERO, 'saldo': CERO, 'futuro': CERO, 'deuda_hoy': CERO, 'ninos': 0}
 
 
 def _acumular(destino, origen):
-    for k in ('cobros', 'emitido', 'condonado', 'ingresos', 'devoluciones', 'neto', 'saldo', 'deuda_hoy', 'ninos'):
+    for k in ('cobros', 'emitido', 'condonado', 'ingresos', 'devoluciones', 'neto', 'saldo', 'futuro', 'deuda_hoy', 'ninos'):
         destino[k] += origen[k]
 
 
@@ -401,8 +480,10 @@ def detalle_economico(desde, hasta, sucursal=None, sala=None):
         ingresos = sum((p.monto for p in pagos if p.abono_origen_id is None and en(p.fecha_pago)), CERO)
         devuelto = sum((d.monto for d in devs if not d.a_cuenta and en(d.fecha)), CERO)
         emitido_aqui = en(c.fecha_emision)
+        situacion = situacion_cobro(c, saldo)
         n['cobros'].append({
             'id': str(c.id), 'tipo': c.get_tipo_display(), 'concepto': _concepto_cobro(c),
+            'situacion': situacion, 'situacion_txt': SITUACIONES[situacion],
             'emision': c.fecha_emision, 'vencimiento': c.fecha_vencimiento, 'estado': c.get_estado_display(),
             'emitido_en_periodo': emitido_aqui, 'monto': c.monto_final, 'condonado': c.monto_condonado,
             'pagado': pagado, 'saldo': saldo, 'ingresos_periodo': ingresos, 'devuelto_periodo': devuelto,
@@ -415,6 +496,8 @@ def detalle_economico(desde, hasta, sucursal=None, sala=None):
         t = n['totales']
         t['cobros'] += 1
         t['saldo'] += saldo
+        if situacion == SIT_FUTURO:
+            t['futuro'] += saldo
         t['ingresos'] += ingresos
         t['devoluciones'] += devuelto
         if emitido_aqui:
@@ -479,6 +562,9 @@ def detalle_economico(desde, hasta, sucursal=None, sala=None):
 
 
 def resumen_general(desde, hasta, sucursal=None):
+    caja = (resumen_financiero(desde.year, desde.month, sucursal) if es_mes_completo(desde, hasta)
+            else resumen_financiero_rango(desde, hasta, sucursal))
+    deudas = resumen_deudas(sucursal)
     return {
         'desde': desde.isoformat(), 'hasta': hasta.isoformat(),
         'mes': f'{desde:%Y-%m}' if es_mes_completo(desde, hasta) else None,
@@ -488,10 +574,10 @@ def resumen_general(desde, hasta, sucursal=None):
         'ocupacion':  resumen_ocupacion(sucursal),
         'cobros_mes': resumen_cobros_del_periodo(desde, hasta, sucursal),
         # Un mes completo da EXACTAMENTE el mismo diccionario que la pantalla de Cobros.
-        'caja':       (resumen_financiero(desde.year, desde.month, sucursal) if es_mes_completo(desde, hasta)
-                       else resumen_financiero_rango(desde, hasta, sucursal)),
+        'caja':       caja,
         'cierre':     cierre_caja(desde, hasta, sucursal),
-        'deudas':     resumen_deudas(sucursal),
+        'deudas':     deudas,
+        'cartera':    armar_cartera(caja, deudas),
     }
 
 
@@ -622,7 +708,8 @@ def export_cobros(f):
     qs = consulta_cobros(f)
     cabecera = ['Niño', 'Sucursal', 'Sala', 'Tipo', 'Período', 'Emisión', 'Vencimiento', 'Monto base',
                 'Monto final', 'Pagado (neto)', 'Condonado', 'Saldo', 'Estado', 'Último método de pago', 'Fecha de último pago',
-                'Concepto', 'Días de atraso', 'Pagos (fecha · método · recibo · monto)']
+                'Concepto', 'Días de atraso', 'Pagos (fecha · método · recibo · monto)',
+                'Situación del cobro']
 
     def filas():
         for c in qs:
@@ -634,7 +721,8 @@ def export_cobros(f):
                    _concepto_cobro(c), _dias_atraso(c) if saldo > 0 else 0,
                    ' | '.join(f'{p.fecha_pago:%d/%m/%Y} {dict(METODOS).get(p.metodo_pago, p.metodo_pago)}'
                               f"{' rec. ' + str(p.numero_recibo) if p.numero_recibo else ''} {p.monto}"
-                              for p in sorted(c.pagos.all(), key=lambda p: (p.fecha_pago, p.created_at)))]
+                              for p in sorted(c.pagos.all(), key=lambda p: (p.fecha_pago, p.created_at))),
+                   'Anulado' if c.estado == Cobro.ESTADO_ANULADO else SITUACIONES[situacion_cobro(c, saldo)]]
     return f'cobros_{f.sufijo}.csv', cabecera, filas()
 
 
@@ -678,7 +766,8 @@ def export_deudas(f):
     d = detalle_deudas(f.sucursal, f.sala)
     cabecera = ['Niño', 'Sucursal', 'Sala', 'Turno', 'Modalidad', 'Debe (total)', 'De la inscripción actual',
                 'De una inscripción anterior', 'Tutor', 'Teléfono', 'Detalle',
-                'Días de atraso', 'Cobros pendientes', 'Sin cobro emitido', 'Contactos (nombre · parentesco · teléfono)']
+                'Días de atraso', 'Cobros pendientes', 'Sin cobro emitido', 'Contactos (nombre · parentesco · teléfono)',
+                'Emitido por adelantado (NO es deuda)']
 
     def filas():
         for x in d['filas']:
@@ -687,7 +776,8 @@ def export_deudas(f):
                    ' | '.join(f"{p['concepto']} vence {p['vencimiento']:%d/%m/%Y} saldo {p['saldo']}" for p in x['pendientes']),
                    x['sin_cobro_emitido'],
                    ' | '.join(f"{c['nombre']} · {c['parentesco']} · {c['telefono']}" + (f" / {c['alterno']}" if c['alterno'] else '')
-                              for c in x['contactos'])]
+                              for c in x['contactos']),
+                   x['adelantado']]
     return f'deudas_{date.today():%Y-%m-%d}.csv', cabecera, filas()
 
 
@@ -710,7 +800,7 @@ def export_informe_economico(f):
     det = detalle_economico(f.desde, f.hasta, f.sucursal, f.sala)
     nombres = dict(METODOS)
     cabecera = ['Sucursal', 'Sala', 'Niño', 'Modalidad', 'Tutor', 'Teléfono', 'Concepto', 'Emisión', 'Vencimiento',
-                'Estado del cobro', 'Monto del cobro', 'Condonado', 'Pagado (neto)', 'Saldo del cobro',
+                'Estado del cobro', 'Situación del cobro', 'Monto del cobro', 'Condonado', 'Pagado (neto)', 'Saldo del cobro',
                 'Movimiento', 'Fecha del movimiento', 'Recibo', 'Método', 'Monto del movimiento', 'Registró',
                 'Debe hoy (niño)']
 
@@ -721,7 +811,7 @@ def export_informe_economico(f):
                     base = [s['nombre'], sa['nombre'], n['nino'], n['modalidad'], n['tutor'], n['telefono']]
                     cola = [n['deuda_hoy']]
                     for c in n['cobros']:
-                        cobro = [c['concepto'], c['emision'], c['vencimiento'], c['estado'], c['monto'],
+                        cobro = [c['concepto'], c['emision'], c['vencimiento'], c['estado'], c['situacion_txt'], c['monto'],
                                  c['condonado'], c['pagado'], c['saldo']]
                         movs = [('Pago con abono' if p['con_abono'] else 'Pago', p) for p in c['pagos']] + \
                                [('Devolución', d) for d in c['devoluciones']]
@@ -729,17 +819,17 @@ def export_informe_economico(f):
                             yield base + cobro + ['Sin pagos', '', '', '', '', ''] + cola
                         for i, (tipo, m) in enumerate(movs):
                             yield base + (cobro if i == 0 else [c['concepto'], c['emision'], c['vencimiento'], c['estado'],
-                                                                '', '', '', '']) + [
+                                                                c['situacion_txt'], '', '', '', '']) + [
                                 tipo, m['fecha'], m['recibo'] or '', nombres.get(m['metodo'], m['metodo']), m['monto'],
                                 m.get('usuario', '')] + cola
                     for a in n['abonos']:
-                        yield base + ['Abono a cuenta (por día)', '', '', '', '', '', '', '', 'Abono', a['fecha'],
+                        yield base + ['Abono a cuenta (por día)', '', '', '', '', '', '', '', '', 'Abono', a['fecha'],
                                       a['recibo'] or '', nombres.get(a['metodo'], a['metodo']), a['monto'], a['usuario']] + cola
                     for d in n['devoluciones_cuenta']:
-                        yield base + ['Devolución de saldo a favor', '', '', '', '', '', '', '', 'Devolución', d['fecha'],
+                        yield base + ['Devolución de saldo a favor', '', '', '', '', '', '', '', '', 'Devolución', d['fecha'],
                                       d['recibo'] or '', nombres.get(d['metodo'], d['metodo']), d['monto'], ''] + cola
                     if not (n['cobros'] or n['abonos'] or n['devoluciones_cuenta']):
-                        yield base + ['Sin movimiento en el período', '', '', '', '', '', '', '', '', '', '', '', '', ''] + cola
+                        yield base + ['Sin movimiento en el período', '', '', '', '', '', '', '', '', '', '', '', '', '', ''] + cola
     return f'informe_economico_{f.sufijo}.csv', cabecera, filas()
 
 
@@ -829,23 +919,28 @@ def _dias_atraso(c, hoy=None):
     return max((hoy - c.fecha_vencimiento).days, 0) if c.fecha_vencimiento else 0
 
 
-_TRAMOS = [('Al día (no vencido)', None, 0), ('1 a 30 días', 1, 30), ('31 a 60 días', 31, 60),
-           ('61 a 90 días', 61, 90), ('Más de 90 días', 91, None)]
+T_CURSO = 'Ya se debe, aún no vence (ciclo en curso)'
+T_FUTURO = 'Por adelantado (ciclo futuro, aún no se debe)'
+_TRAMOS = [(T_CURSO, None, 0), ('1 a 30 días de atraso', 1, 30), ('31 a 60 días de atraso', 31, 60),
+           ('61 a 90 días de atraso', 61, 90), ('Más de 90 días de atraso', 91, None), (T_FUTURO, None, None)]
 
 
-def _tramo(dias, vencido):
-    if not vencido:
-        return _TRAMOS[0][0]
-    for nombre, lo, hi in _TRAMOS[1:]:
+def _tramo(dias, futuro=False):
+    if futuro and not dias:
+        return T_FUTURO
+    if not dias:
+        return T_CURSO
+    for nombre, lo, hi in _TRAMOS[1:5]:
         if dias >= lo and (hi is None or dias <= hi):
             return nombre
-    return _TRAMOS[-1][0]
+    return _TRAMOS[4][0]
 
 
 def detalle_cobros(f):
     """Cobros emitidos en el período con sus pagos, atraso, y resúmenes por sucursal, sala, tipo, estado y antigüedad."""
     hoy = date.today()
-    filas, tot = [], {'emitido': CERO, 'condonado': CERO, 'pagado': CERO, 'saldo': CERO}
+    filas, tot = [], {'emitido': CERO, 'condonado': CERO, 'pagado': CERO, 'saldo': CERO, 'futuro': CERO}
+    inc = {'cantidad': 0, 'monto': CERO}
     acum = {k: {} for k in ('sucursal', 'sala', 'tipo', 'estado', 'tramo', 'metodo')}
 
     def sumar(grupo, clave, **valores):
@@ -864,12 +959,17 @@ def detalle_cobros(f):
         filas.append({
             'cobro': c, 'nino': i.nino.nombre_completo, 'sucursal': i.sucursal.nombre, 'sala': i.sala.nombre,
             'concepto': _concepto_cobro(c), 'pagado': pagado, 'saldo': saldo, 'atraso': atraso, 'anulado': anulado,
+            'situacion': SIT_PAGADO if anulado else situacion_cobro(c, saldo, hoy),
+            'situacion_txt': 'Anulado' if anulado else SITUACIONES[situacion_cobro(c, saldo, hoy)],
             'pagos': [{'fecha': p.fecha_pago, 'recibo': p.numero_recibo, 'metodo': nombres.get(p.metodo_pago, p.metodo_pago),
                        'monto': p.monto, 'con_abono': p.abono_origen_id is not None} for p in pagos],
         })
         if anulado:
             sumar('estado', c.get_estado_display())
             continue
+        if c.estado == Cobro.ESTADO_PAGADO and saldo > 0:
+            inc['cantidad'] += 1
+            inc['monto'] += saldo
         v = {'emitido': c.monto_final, 'condonado': c.monto_condonado, 'pagado': pagado, 'saldo': saldo}
         for k, x in v.items():
             tot[k] += x
@@ -878,7 +978,9 @@ def detalle_cobros(f):
         sumar('tipo', c.get_tipo_display(), **v)
         sumar('estado', c.get_estado_display(), **v)
         if saldo > 0:
-            sumar('tramo', _tramo(atraso, atraso > 0), saldo=saldo)
+            sumar('tramo', _tramo(atraso, situacion_cobro(c, saldo, hoy) == SIT_FUTURO), saldo=saldo)
+            if situacion_cobro(c, saldo, hoy) == SIT_FUTURO:
+                tot['futuro'] += saldo
         for p in pagos:
             if p.abono_origen_id is None:
                 sumar('metodo', nombres.get(p.metodo_pago, p.metodo_pago), pagado=p.monto)
@@ -886,7 +988,7 @@ def detalle_cobros(f):
                 sumar('metodo', 'Con saldo a favor (abono)', pagado=p.monto)
     orden_tramo = [t[0] for t in _TRAMOS]
     return {
-        'filas': filas, 'totales': tot,
+        'filas': filas, 'totales': tot, 'incongruentes': inc,
         'por_sucursal': sorted(([k, v] for k, v in acum['sucursal'].items())),
         'por_sala': sorted(([k, v] for k, v in acum['sala'].items())),
         'por_tipo': sorted(([k, v] for k, v in acum['tipo'].items())),
@@ -900,15 +1002,16 @@ def detalle_deudas(sucursal=None, sala=None):
     """Deudas con los cobros pendientes de cada niño, días de atraso, tramos y subtotales por sucursal y sala."""
     base = listar_deudas(sucursal, sala)
     ids = [f['inscripcion'] for f in base['filas']]
-    pendientes = {}
+    pendientes, adelantados = {}, {}
     qs = (Cobro.objects.filter(inscripcion_id__in=ids).exclude(estado__in=[Cobro.ESTADO_ANULADO])
           .prefetch_related('pagos', 'devoluciones').select_related('inscripcion').order_by('fecha_vencimiento'))
     for c in qs:
         pagado, saldo = pagado_y_saldo(c)
         if saldo > 0:
-            pendientes.setdefault(str(c.inscripcion_id), []).append(
-                {'concepto': _concepto_cobro(c), 'vencimiento': c.fecha_vencimiento, 'saldo': saldo,
-                 'pagado': pagado, 'atraso': _dias_atraso(c)})
+            fila = {'concepto': _concepto_cobro(c), 'vencimiento': c.fecha_vencimiento, 'saldo': saldo,
+                    'pagado': pagado, 'atraso': _dias_atraso(c)}
+            destino = adelantados if situacion_cobro(c, saldo) == SIT_FUTURO else pendientes
+            destino.setdefault(str(c.inscripcion_id), []).append(fila)
     telefonos = {}
     from ninos.models import NinoTutor
     nino_de = {str(i.id): i.nino_id for i in Inscripcion.objects.filter(id__in=ids).only('id', 'nino_id')}
@@ -920,6 +1023,8 @@ def detalle_deudas(sucursal=None, sala=None):
     for x in base['filas']:
         pend = pendientes.get(x['inscripcion'], [])
         x['pendientes'] = pend
+        x['adelantados'] = adelantados.get(x['inscripcion'], [])
+        x['adelantado'] = sum((a['saldo'] for a in x['adelantados']), CERO)
         x['atraso'] = max((p['atraso'] for p in pend), default=0)
         x['sin_cobro_emitido'] = max(x['debe'] - sum((p['saldo'] for p in pend), CERO), CERO)
         x['contactos'] = [{'nombre': n, 'telefono': tel, 'alterno': alt, 'parentesco': par}
@@ -928,13 +1033,16 @@ def detalle_deudas(sucursal=None, sala=None):
             g = d.setdefault(clave, {'ninos': 0, 'debe': CERO})
             g['ninos'] += 1
             g['debe'] += x['debe']
-        t = tramos.setdefault(_tramo(x['atraso'], x['atraso'] > 0), {'ninos': 0, 'debe': CERO})
+        t = tramos.setdefault(_tramo(x['atraso']), {'ninos': 0, 'debe': CERO})
         t['ninos'] += 1
         t['debe'] += x['debe']
     orden = [t[0] for t in _TRAMOS]
     base['por_sucursal'] = sorted(por_suc.items())
     base['por_sala'] = sorted(por_sala.items())
     base['por_tramo'] = sorted(tramos.items(), key=lambda kv: orden.index(kv[0]))
+    # Cobros por adelantado de estos mismos niños: existen pero NO forman parte de la deuda
+    base['adelantado'] = sum((x['adelantado'] for x in base['filas']), CERO)
+    base['glosario'] = GLOSARIO_COBRANZA
     return base
 
 

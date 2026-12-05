@@ -56,6 +56,10 @@
     .fin-fila { display:flex;justify-content:space-between;padding:.35rem 0;font-size:var(--text-sm);
       border-bottom:1px dashed var(--gris-100); }
     .fin-fila:last-child { border-bottom:none; }
+    .explica-cartera { margin-top:var(--gap-md);background:var(--turquesa-l);border:1.5px solid var(--turquesa);border-radius:var(--radio-lg);padding:var(--gap-sm) var(--gap-md);font-size:var(--text-sm); }
+    .explica-cartera summary { cursor:pointer;font-weight:800;color:var(--turquesa-d); }
+    .explica-cartera p { margin:.35rem 0;line-height:1.45; }
+    .explica-cartera dt { font-weight:800;margin-top:.5rem; } .explica-cartera dd { margin:0 0 0 .8rem;color:var(--gris-600); }
     .fin-fila b { font-weight:800; }
     .progreso { height:10px;border-radius:var(--radio-full);background:var(--gris-100);overflow:hidden;margin:6px 0; }
     .progreso > span { display:block;height:100%;background:linear-gradient(90deg,var(--turquesa), var(--primario-2)); }
@@ -111,6 +115,7 @@
           <span>a</span>
           <input type="date" class="form-input" id="fecha-hasta" aria-label="Hasta" style="max-width:150px">
         </span>
+        <button class="btn btn-outline btn-glosario" onclick="Ayuda.glosario()" title="Explica cada cifra de dinero">ℹ️ ¿Qué significa cada cifra?</button>
         <button class="btn btn-outline" data-descarga onclick="window.print()" title="Imprimir esta pantalla">🖨️ Imprimir</button>
         <button class="btn btn-primary" onclick="cargar()">🔄 Actualizar</button>
       </div>
@@ -248,8 +253,8 @@ function paramsBase(rango) {
 }
 
 // ── Piezas ──
-function kpi(etq, valor, sub, color) {
-  return `<div class="kpi"><div class="kpi-etq">${etq}</div>
+function kpi(etq, valor, sub, color, clave) {
+  return `<div class="kpi"><div class="kpi-etq">${etq}${clave ? ' ' + Ayuda.i(clave) : ''}</div>
     <div class="kpi-valor" style="color:${color}">${valor}</div><div class="kpi-sub">${sub}</div></div>`;
 }
 function barraSimple(etq, valorTxt, pctAncho, color, titulo) {
@@ -263,9 +268,9 @@ function renderKpis(r) {
   const a = r.asistencia, o = r.ocupacion, c = r.caja;
   $('kpis').innerHTML =
     kpi('📋 Asistencia', pct(a.porcentaje), a.total ? `${a.presentes} presentes de ${a.total} registros` : 'Sin registros en este período', 'var(--turquesa-d)') +
-    kpi('✅ Cobrado en el período', bs(c.caja_mes.neto), `${c.caja_mes.cantidad_pagos} pago(s)` + (c.caja_mes.cantidad_devoluciones ? ` · ${c.caja_mes.cantidad_devoluciones} devolución(es)` : ''), 'var(--verde-d)') +
-    kpi('⏳ Por cobrar hoy', bs(c.pendiente.monto), `${c.pendiente.cantidad} cobro(s)` + (c.vencido.cantidad ? ` · <span style="color:var(--coral-d)">${bs(c.vencido.monto)} vencido</span>` : ''), 'var(--amarillo-txt)') +
-    kpi('⚠️ Niños con deuda', bs(r.deudas.monto), `${r.deudas.cantidad} niño(s) no están al día`, 'var(--coral-d)');
+    kpi('✅ Cobrado en el período', bs(c.caja_mes.neto), `${c.caja_mes.cantidad_pagos} pago(s)` + (c.caja_mes.cantidad_devoluciones ? ` · ${c.caja_mes.cantidad_devoluciones} devolución(es)` : '') + ' · <b>dinero que entró a caja</b>', 'var(--verde-d)', 'cobrado_periodo') +
+    kpi('⚠️ Debe hoy', bs(r.deudas.monto), `${r.deudas.cantidad} niño(s) no están al día · lo que ya corresponde pagar`, 'var(--coral-d)', 'debe_hoy') +
+    kpi('🗓️ Emitido por adelantado', bs(c.futuro.monto), `${c.futuro.cantidad} cobro(s) de meses que aún no empiezan · <b>no es deuda</b>`, 'var(--turquesa-d)', 'por_adelantado');
 }
 
 function renderAsistencia(a) {
@@ -316,23 +321,30 @@ function renderFinanciero(r) {
   $('resumen-financiero').innerHTML = `
     <div class="fin-sub" style="margin-top:0">Cobros emitidos en el período</div>
     <div class="fin-grid">
-      ${caja('Emitido', bs(cm.emitido), 'var(--gris-50)', 'var(--gris-200)', 'var(--texto)')}
-      ${caja('✅ Cobrado', bs(cm.cobrado), 'var(--verde-l)', 'var(--verde)', 'var(--verde-d)')}
-      ${caja('⏳ Falta cobrar', bs(cm.saldo), 'var(--amarillo-l)', 'var(--amarillo)', 'var(--amarillo-txt)')}
+      ${caja('Emitido ' + Ayuda.i('emitido'), bs(cm.emitido), 'var(--gris-50)', 'var(--gris-200)', 'var(--texto)')}
+      ${caja('✅ Cobrado ' + Ayuda.i('cobrado'), bs(cm.cobrado), 'var(--verde-l)', 'var(--verde)', 'var(--verde-d)')}
+      ${caja('⏳ Falta cobrar ' + Ayuda.i('falta_cobrar'), bs(cm.saldo), 'var(--amarillo-l)', 'var(--amarillo)', 'var(--amarillo-txt)')}
     </div>
     <div class="progreso" title="Porcentaje cobrado de lo emitido"><span style="width:${Math.min(cm.porcentaje_cobrado || 0, 100)}%"></span></div>
-    <div class="fin-fila"><span>% cobrado de lo emitido</span><b>${pct(cm.porcentaje_cobrado)}</b></div>
-    ${num(cm.condonado) ? `<div class="fin-fila"><span>Condonado</span><b>${bs(cm.condonado)}</b></div>` : ''}
+    <div class="fin-fila"><span>% cobrado de lo emitido ${Ayuda.i('pct_cobrado')}</span><b>${pct(cm.porcentaje_cobrado)}</b></div>
+    ${num(cm.condonado) ? `<div class="fin-fila"><span>Condonado ${Ayuda.i('condonado')}</span><b>${bs(cm.condonado)}</b></div>` : ''}
 
     <div class="fin-sub">Caja del período <span style="font-weight:600;color:var(--texto-suave)">(dinero que entró y salió)</span></div>
-    <div class="fin-fila"><span>Pagos recibidos (${c.caja_mes.cantidad_pagos})</span><b>${bs(c.caja_mes.ingresos)}</b></div>
-    <div class="fin-fila"><span>Devoluciones (${c.caja_mes.cantidad_devoluciones})</span><b>− ${bs(c.caja_mes.devoluciones)}</b></div>
-    <div class="fin-fila"><span><b>Neto</b></span><b style="color:var(--verde-d)">${bs(c.caja_mes.neto)}</b></div>
+    <div class="fin-fila"><span>Pagos recibidos (${c.caja_mes.cantidad_pagos}) ${Ayuda.i('pagos_recibidos')}</span><b>${bs(c.caja_mes.ingresos)}</b></div>
+    <div class="fin-fila"><span>Devoluciones (${c.caja_mes.cantidad_devoluciones}) ${Ayuda.i('devoluciones')}</span><b>− ${bs(c.caja_mes.devoluciones)}</b></div>
+    <div class="fin-fila"><span><b>Neto</b> ${Ayuda.i('neto')}</span><b style="color:var(--verde-d)">${bs(c.caja_mes.neto)}</b></div>
 
-    <div class="fin-sub">Cartera hoy <span style="font-weight:600;color:var(--texto-suave)">(de todos los meses)</span></div>
-    <div class="fin-fila"><span>Por cobrar (${c.pendiente.cantidad})</span><b>${bs(c.pendiente.monto)}</b></div>
-    <div class="fin-fila"><span style="color:var(--coral-d)">De ese total, vencido (${c.vencido.cantidad})</span><b style="color:var(--coral-d)">${bs(c.vencido.monto)}</b></div>
-    <div class="fin-fila"><span>Niños que no están al día (${r.deudas.cantidad})</span><b>${bs(r.deudas.monto)}</b></div>`;
+    <div class="fin-sub">Cartera hoy ${Ayuda.i('cartera_hoy')} <span style="font-weight:600;color:var(--texto-suave)">(de todos los meses, no depende del período)</span></div>
+    <div class="fin-fila"><span>Por cobrar en total (${c.pendiente.cantidad} cobros) ${Ayuda.i('por_cobrar_total')}</span><b>${bs(c.pendiente.monto)}</b></div>
+    <div class="fin-fila" style="padding-left:1rem"><span>↳ Ya se debe: ciclos que ya empezaron (${c.iniciado.cantidad}) ${Ayuda.i('ya_se_debe')}</span><b>${bs(c.iniciado.monto)}</b></div>
+    <div class="fin-fila" style="padding-left:1rem"><span style="color:var(--turquesa-d)">↳ Por adelantado: meses que aún no empiezan (${c.futuro.cantidad}) ${Ayuda.i('por_adelantado')}</span><b style="color:var(--turquesa-d)">${bs(c.futuro.monto)}</b></div>
+    <div class="fin-fila"><span><b>Debe hoy</b> — niños que no están al día (${r.deudas.cantidad}) ${Ayuda.i('debe_hoy')}</span><b style="color:var(--coral-d)">${bs(r.deudas.monto)}</b></div>
+    <div class="fin-fila"><span style="color:var(--coral-d)">Vencido: fecha de vencimiento ya pasada (${c.vencido.cantidad}) ${Ayuda.i('vencido')}</span><b style="color:var(--coral-d)">${bs(c.vencido.monto)}</b></div>
+    <details class="explica-cartera" open>
+      <summary>ℹ️ ¿Por qué “por cobrar” es más que “debe hoy”?</summary>
+      ${(r.cartera.explicacion || []).map(l => `<p>${esc(l.trim())}</p>`).join('')}
+      <dl>${(r.cartera.glosario || []).map(([t, d]) => `<dt>${esc(t)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
+    </details>`;
 }
 
 // ── Cierre de caja: cuánto debe quedar en efectivo, transferencia y QR ──
@@ -341,22 +353,24 @@ function renderCierre(c, rango) {
   const cajas = METODOS.map(([k, etq, color]) => {
     const m = porMetodo[k] || { neto: 0, ingresos: 0, devoluciones: 0, cantidad_ingresos: 0, cantidad_devoluciones: 0 };
     return `<div class="cierre-caja" style="background:var(--${color}-l);border-color:var(--${color});color:var(--${color}-d)">
-      <div class="e">DEBE DEJAR EN ${etq.toUpperCase()}</div><div class="v">${bs(m.neto)}</div>
-      <div class="s">Recibido ${bs(m.ingresos)}${num(m.devoluciones) ? ` · devuelto ${bs(m.devoluciones)}` : ''} · ${m.cantidad_ingresos + m.cantidad_devoluciones} mov.</div></div>`;
+      <div class="e">DEBE DEJAR EN ${etq.toUpperCase()} ${Ayuda.i('caja_' + k)}</div><div class="v">${bs(m.neto)}</div>
+      <div class="s">Recibido ${bs(m.ingresos)}${num(m.devoluciones) ? ` · devuelto ${bs(m.devoluciones)}` : ''} · ${m.cantidad_ingresos + m.cantidad_devoluciones} mov.</div>
+      <div class="s" style="margin-top:2px">${k === 'efectivo' ? 'Billetes y monedas que deben estar en la caja' : 'No está en la caja: se comprueba en el banco'}</div></div>`;
   }).join('') + `<div class="cierre-caja" style="background:var(--gris-50);border-color:var(--gris-200);color:var(--texto)">
-      <div class="e">TOTAL DEL PERÍODO</div><div class="v">${bs(t.neto)}</div>
-      <div class="s">${t.cantidad_ingresos} cobro(s)${t.cantidad_devoluciones ? ` · ${t.cantidad_devoluciones} devolución(es)` : ''}</div></div>`;
+      <div class="e">TOTAL DEL PERÍODO ${Ayuda.i('caja_total')}</div><div class="v">${bs(t.neto)}</div>
+      <div class="s">${t.cantidad_ingresos} cobro(s)${t.cantidad_devoluciones ? ` · ${t.cantidad_devoluciones} devolución(es)` : ''}</div>
+      <div class="s" style="margin-top:2px">Efectivo + transferencia + QR, menos devoluciones</div></div>`;
 
   const celdasMetodo = obj => METODOS.map(([k]) => `<td class="der">${bs(obj[k])}</td>`).join('');
   const porDia = c.por_dia.length > 1 ? `
-    <div class="fin-sub">Movimiento día por día</div>
+    <div class="fin-sub">Movimiento día por día ${Ayuda.i('mov_dia')}</div>
     <div class="tabla-wrap"><table class="tabla-rep"><thead><tr><th>Fecha</th>${METODOS.map(([, e]) => `<th class="der">${e}</th>`).join('')}<th class="der">Total</th></tr></thead><tbody>
       ${c.por_dia.map(d => `<tr><td>${verFecha(d.fecha)}</td>${celdasMetodo(d.metodos)}<td class="der"><b>${bs(d.total.neto)}</b></td></tr>`).join('')}
       <tr class="total"><td>Total</td>${METODOS.map(([k]) => `<td class="der">${bs((porMetodo[k] || {}).neto)}</td>`).join('')}<td class="der">${bs(t.neto)}</td></tr>
     </tbody></table></div>` : '';
 
   const porPersona = c.por_usuario.length ? `
-    <div class="fin-sub">Por persona que registró el dinero <span style="font-weight:600;color:var(--texto-suave)">(quién debe entregar cuánto)</span></div>
+    <div class="fin-sub">Por persona que registró el dinero ${Ayuda.i('por_persona')} <span style="font-weight:600;color:var(--texto-suave)">(quién debe entregar cuánto)</span></div>
     <div class="tabla-wrap"><table class="tabla-rep"><thead><tr><th>Registró</th>${METODOS.map(([, e]) => `<th class="der">${e}</th>`).join('')}<th class="der">Total</th></tr></thead><tbody>
       ${c.por_usuario.map(u => `<tr><td>${esc(u.usuario)}</td>${celdasMetodo(u.metodos)}<td class="der"><b>${bs(u.total.neto)}</b></td></tr>`).join('')}
     </tbody></table></div>` : '';

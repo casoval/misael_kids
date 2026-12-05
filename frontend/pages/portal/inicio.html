@@ -387,12 +387,18 @@
   <div class="seccion-portal" id="sec-cobros">
     <h2 style="font-family:var(--font-display);font-size:var(--text-xl);margin-bottom:var(--gap-md)">💰 Estado de pagos</h2>
 
+    <div class="alerta alerta-info mb-lg" style="display:block;font-size:var(--text-sm)">
+      ℹ️ El jardín cobra <b>por adelantado</b>: cada mensualidad se paga cuando empieza el mes.
+      Abajo ves lo que <b>corresponde pagar ahora</b> y, aparte, los meses siguientes que ya están preparados pero
+      <b>todavía no corresponde pagar</b>. <b>“Falta pagar”</b> ya descuenta lo que ya pagaste.
+    </div>
+
     <div class="grid-stats mb-lg">
       <div class="stat-card">
         <div class="stat-icon coral">⏳</div>
         <div class="stat-info">
           <div class="valor" id="portal-cobros-pendientes">—</div>
-          <div class="etiqueta">Pendientes</div>
+          <div class="etiqueta">Por pagar ahora</div>
         </div>
       </div>
       <div class="stat-card">
@@ -404,7 +410,7 @@
       </div>
     </div>
 
-    <h3 style="font-weight:700;margin-bottom:var(--gap-md)">Cobros pendientes</h3>
+    <h3 style="font-weight:700;margin-bottom:var(--gap-md)">Por pagar ahora</h3>
     <div id="lista-cobros-portal">
       <div class="loader"><div class="spinner"></div></div>
     </div>
@@ -801,10 +807,15 @@ async function cargarCobrosPortal() {
       return;
     }
 
-    const [pendientes, pagados] = await Promise.all([
+    const [todos, pagados] = await Promise.all([
       API.get(`/inscripciones/inscripciones/${inscripcionActiva.id}/cobros-pendientes/`),
       API.get(`/inscripciones/cobros/?inscripcion=${inscripcionActiva.id}&estado=pagado&limit=1`),
     ]);
+
+    // Mensualidades ya creadas para meses que todavía no empiezan: existen, pero aún no corresponde pagarlas.
+    const hoyLocal  = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const proximos  = todos.filter(c => c.periodo_inicio && c.periodo_inicio > hoyLocal);
+    const pendientes = todos.filter(c => !proximos.includes(c));
 
     document.getElementById('portal-cobros-pendientes').textContent = pendientes.length;
     document.getElementById('portal-cobros-pagados').textContent    = pagados.count ?? 0;
@@ -816,29 +827,35 @@ async function cargarCobrosPortal() {
       badge.style.display  = '';
     }
 
-    cont.innerHTML = pendientes.length ? pendientes.map(c => `
-      <div class="cobro-card ${c.estado}">
-        <div class="cobro-icono ${c.estado}">
-          ${c.estado === 'vencido' ? '🔴' : '⏳'}
-        </div>
+    const tarjeta = (c, futuro) => {
+      const pagado = parseFloat(c.monto_pagado) || 0;
+      const falta  = c.saldo_pendiente != null ? c.saldo_pendiente : c.monto_final;
+      return `
+      <div class="cobro-card ${futuro ? '' : c.estado}" ${futuro ? 'style="opacity:.8"' : ''}>
+        <div class="cobro-icono ${futuro ? '' : c.estado}">${futuro ? '🗓️' : (c.estado === 'vencido' ? '🔴' : '⏳')}</div>
         <div style="flex:1">
-          <div class="cobro-monto">${UI.moneda(c.monto_final)}</div>
-          <div class="cobro-meta">
-            ${c.tipo_display}
-            ${c.periodo ? '· ' + c.periodo : ''}
-          </div>
-          <div class="cobro-meta" style="color:${c.estado==='vencido'?'var(--coral-d)':'var(--texto-suave)'}">
-            Vence: ${UI.fecha(c.fecha_vencimiento)}
+          <div class="cobro-monto">${UI.moneda(falta)}</div>
+          <div class="cobro-meta">Falta pagar${pagado > 0 ? ` · de ${UI.moneda(c.monto_final)} ya pagaste ${UI.moneda(pagado)}` : ''} ${Ayuda.i('falta_pagar_portal')}</div>
+          <div class="cobro-meta">${c.tipo_display}${c.periodo ? ' · ' + c.periodo : ''}</div>
+          <div class="cobro-meta" style="color:${!futuro && c.estado === 'vencido' ? 'var(--coral-d)' : 'var(--texto-suave)'}">
+            ${futuro ? 'Empieza: ' + UI.fecha(c.periodo_inicio) + ' · aún no corresponde pagar' : 'Vence: ' + UI.fecha(c.fecha_vencimiento)}
           </div>
         </div>
-        ${UI.chipEstadoCobro(c.estado)}
-      </div>
-    `).join('') : `
+        ${futuro ? '<span class="chip chip-turquesa">Próximo mes</span>' : UI.chipEstadoCobro(c.estado)}
+      </div>`;
+    };
+    const sinPendientes = `
       <div style="text-align:center;padding:var(--gap-xl)">
         <div style="font-size:3rem;margin-bottom:.5rem">✅</div>
-        <p style="font-weight:700;color:var(--verde-d)">¡Sin cobros pendientes!</p>
-        <p style="font-size:var(--text-sm);color:var(--texto-suave)">Todos los pagos están al día.</p>
+        <p style="font-weight:700;color:var(--verde-d)">¡Nada por pagar ahora!</p>
+        <p style="font-size:var(--text-sm);color:var(--texto-suave)">Todos los pagos que corresponden hasta hoy están al día.</p>
       </div>`;
+    cont.innerHTML = (pendientes.length ? pendientes.map(c => tarjeta(c, false)).join('') : sinPendientes)
+      + (proximos.length ? `
+        <h3 style="font-weight:700;margin:var(--gap-lg) 0 var(--gap-xs)">Próximos meses</h3>
+        <p style="font-size:var(--text-sm);color:var(--texto-suave);margin-bottom:var(--gap-md)">
+          Ya están preparados, pero <b>todavía no corresponde pagarlos</b>: se pagan cuando empiece cada mes.</p>`
+        + proximos.map(c => tarjeta(c, true)).join('') : '');
 
   } catch (err) {
     UI.vacio(cont, 'Error: ' + err.message, '⚠️');
